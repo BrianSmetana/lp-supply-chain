@@ -9,7 +9,7 @@ supply-chain planning under uncertain demand.
 | Phase | Content | State |
 |---|---|---|
 | 1 | Python reference solvers: revised simplex and Mehrotra interior point | **done** |
-| 2 | Supply-chain planning model and demand-forecasting pipeline on real data | planned |
+| 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **built**, validated on synthetic data, awaiting M5 run |
 | 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | planned |
 | 4 | Sparse C++ simplex core via pybind11, benchmarks on Netlib | planned |
 | 5 | Write-up, plots, interactive demo | planned |
@@ -72,6 +72,45 @@ Dependent equality rows are removed by a rank-revealing QR presolve.
 Infeasibility and unboundedness are detected heuristically. A homogeneous
 self-dual embedding, which gives proper certificates, is a planned upgrade.
 
+## Phase 2: forecasting and planning (`src/supplychain/`)
+
+**Data.** The [M5 competition](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data)
+gives five years of daily Walmart unit sales for 10 stores in CA, TX and WI.
+`m5.py` aggregates them to 30 weekly series (store × category) with average
+price, SNAP-benefit days and event days. Download the data with a Kaggle
+account and unzip it into `data/raw/m5/`. Without it, an M5-shaped synthetic
+generator is used.
+
+**Forecasting** (`forecast.py`). A global gradient-boosting model, trained on
+all 30 series at once, predicts each week as a ratio to the recent 13-week
+level, with horizon, week of year, last year's seasonal ratio, SNAP days,
+events and relative price as features. Quantile loss gives 10/50/90 %
+forecasts. A rolling-origin backtest compares it with seasonal-naive and
+moving-average baselines on WAPE, bias, interval coverage and pinball loss.
+
+**Planning model** (`model.py`). A 13-week LP over 3 plants → 3 DCs → 10
+stores × 3 categories: production, overtime, two shipping legs, DC inventory
+and lost sales, with plant capacity, flow balance, DC storage and demand
+constraints (about 2,200 variables and 700 rows). Freight cost comes from
+great-circle distance × a road circuity factor × the ATRI per-mile truck cost,
+divided by an assumed number of units per truck. All assumptions are
+centralised in `network.CostAssumptions`. Store locations are assumed metros,
+because M5 anonymises stores, and the DC and plant sites are illustrative.
+
+**Shadow prices** answer planning questions directly: the value of one more
+unit of capacity at each plant and week, the value of DC space, and the
+marginal cost of serving each store. The tests check them against
+finite-difference re-solves: every dual must lie between the left and right
+derivatives of the optimal cost.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_plan.py --backtest --methods highs simplex ipm
+```
+
+On the plan LP, all three solvers agree to the cent. HiGHS takes about 0.05 s,
+the Python interior-point method about 2 s, and the dense Python simplex about
+8 s. That gap is the motivation for the sparse C++ core in Phase 4.
+
 ## Testing
 
 `tests/` checks every solver on:
@@ -93,5 +132,12 @@ src/lpcore/
   reference.py   HiGHS reference wrapper (scipy.optimize.linprog)
   solve.py       solve(lp, method=...) entry point
   instances.py   test and benchmark problems
+src/supplychain/
+  network.py     sites, distances, cost assumptions
+  m5.py          M5 loader, weekly aggregation, synthetic M5-shaped data
+  forecast.py    baselines, quantile GBM, rolling-origin backtest
+  model.py       planning data, LP builder, solution and shadow prices
+scripts/
+  run_plan.py    end-to-end: data -> forecast -> plan -> tables and charts
 tests/
 ```

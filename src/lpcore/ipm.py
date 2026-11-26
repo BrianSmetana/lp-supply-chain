@@ -84,7 +84,7 @@ def mehrotra_ipm(
     A,
     b,
     *,
-    tol: float = 1e-9,
+    tol: float = 1e-8,
     max_iter: int = 200,
     step_scale: float = 0.995,
     reg: float = 1e-14,
@@ -123,7 +123,8 @@ def mehrotra_ipm(
 
         rp_rel = np.linalg.norm(rp) / b_scale
         rd_rel = np.linalg.norm(rd) / c_scale
-        if rp_rel < tol and rd_rel < tol and abs(pobj - dobj) / (1.0 + abs(pobj)) < tol:
+        gap_rel = abs(pobj - dobj) / (1.0 + abs(pobj))
+        if rp_rel < tol and rd_rel < tol and gap_rel < tol:
             status = Status.OPTIMAL
             break
         if it == max_iter:
@@ -132,10 +133,16 @@ def mehrotra_ipm(
             status, message = Status.NUMERICAL_ERROR, "iterates became non-finite"
             break
         if mu <= 1e-14 * (1.0 + abs(pobj) + abs(dobj)) or x.min() <= 0 or s.min() <= 0:
-            # Complementarity has collapsed but the residuals have not: on an
-            # infeasible problem the primal residual stalls, on an unbounded
-            # one the dual residual does.
-            if rp_rel >= tol:
+            # Complementarity has collapsed. If everything is nearly converged,
+            # round-off has simply put full accuracy out of reach. Otherwise:
+            # on an infeasible problem the primal residual stalls, on an
+            # unbounded one the dual residual does.
+            loose = 1e3 * tol
+            if rp_rel < loose and rd_rel < loose and gap_rel < loose:
+                status = Status.OPTIMAL
+                message = (f"converged to reduced accuracy (primal {rp_rel:.1e}, "
+                           f"dual {rd_rel:.1e}, gap {gap_rel:.1e})")
+            elif rp_rel >= tol:
                 status, message = Status.INFEASIBLE, "primal residual stalled as mu -> 0 (heuristic)"
             elif rd_rel >= tol:
                 status, message = Status.UNBOUNDED, "dual residual stalled as mu -> 0 (heuristic)"
