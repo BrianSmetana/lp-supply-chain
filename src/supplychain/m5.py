@@ -18,6 +18,7 @@ are dropped and ``week`` numbers the remaining weeks 0, 1, 2, ...
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -98,8 +99,13 @@ def load_weekly(path: str | Path = DEFAULT_DIR, cache: str | Path | None = CACHE
     weekly = _finish(weekly)
 
     if cache is not None:
-        Path(cache).parent.mkdir(parents=True, exist_ok=True)
-        weekly.to_csv(cache, index=False)
+        # Write to a temporary file and rename it into place, so a crash
+        # mid-write can never leave a truncated cache behind.
+        cache = Path(cache)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_name(cache.name + ".tmp")
+        weekly.to_csv(tmp, index=False)
+        os.replace(tmp, cache)
     return weekly
 
 
