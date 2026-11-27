@@ -1,19 +1,69 @@
 # lp-supply-chain
 
-Linear programming solvers written from scratch, checked against the
-industrial solver [HiGHS](https://highs.dev), and (in later phases) applied to
-supply-chain planning under uncertain demand.
+**Linear programming from the ground up, applied to supply-chain planning
+under uncertain demand.** The project covers:
+
+* **Solvers written from scratch:** a revised simplex method (Python, and
+  sparse C++ with its own LU factorisation) and a Mehrotra interior-point
+  method. Every one is validated against the industrial solver
+  [HiGHS](https://highs.dev).
+* **Real data:** probabilistic demand forecasts from five years of Walmart
+  sales (the M5 competition).
+* **Planning under uncertainty:** a 13-week production and distribution plan,
+  made robust with a two-stage stochastic program and solved by a stabilised
+  L-shaped decomposition.
+
+📐 **[The mathematics](docs/math.md)** · 📊 **[Interactive demo](docs/demo/)** ·
+🧪 195 tests · ⚙️ CI on Ubuntu and Windows
+
+To view the demo locally, run `python -m http.server -d docs/demo` and open
+http://localhost:8000. To publish it, enable GitHub Pages from the `/docs`
+folder.
+
+## Highlights
+
+| | |
+|---|---|
+| **Solvers agree with HiGHS** | Objective, primal solution, duals and reduced costs match on random and textbook LPs. KKT conditions are checked directly, and shadow prices are verified as subgradients by re-solving. |
+| **Sparse C++ simplex** | Gilbert–Peierls LU, eta updates, Devex pricing and row-wise PRICE. **117–338× faster** than the Python reference. The gap to HiGHS at 90 k columns closed from **80× to 8.3×**. |
+| **Forecasting** | A global quantile gradient-boosting model reaches 6.7 % WAPE against 9.3 % and 13.0 % for the baselines. A −3 % bias was diagnosed as a growth-regime shift; three fixes were tested on separate validation origins and honestly rejected. |
+| **Stochastic plan** | Lowest *out-of-sample* expected cost ($9.998 M vs $10.034 M for the mean-demand plan), 95th-percentile cost down by $77 k, and fill rate 99.1 %. The value of the stochastic solution grows to 4.7 % of cost as lost sales get pricier. |
+| **Decomposition** | Multi-cut L-shaped method with level-bundle stabilisation: **41 iterations instead of 143**, matching the 90 k-variable extensive form to within 10⁻⁶. |
+| **Business insight** | Shadow prices show Reno capacity worth about $0.50 per unit, because West Coast demand exceeds the nearest plant, while other plants are worth about $0. |
+
+```mermaid
+flowchart LR
+    M5[(M5 Walmart sales)] --> W[weekly store × category demand]
+    W --> F[quantile GBM forecast<br/>10 / 50 / 90 %]
+    F --> E[historical forecast-error<br/>bootstrap scenarios]
+    F --> D[deterministic plan LP]
+    E --> SP[two-stage stochastic LP]
+    D --> S{lpcore solvers}
+    SP --> S
+    SP --> B[L-shaped / Benders<br/>trust region · level bundle]
+    S --> PS[Python simplex]
+    S --> CPP[C++ sparse simplex<br/>LU · Devex · row PRICE]
+    S --> IPM[Mehrotra IPM]
+    S --> H[HiGHS reference]
+    S --> R[plans, shadow prices,<br/>VSS / EVPI, OOS evaluation]
+```
+
+| Forecasts with 10–90 % bands | Out-of-sample cost: stochastic vs mean-demand plan |
+|---|---|
+| ![forecast](docs/figures/forecast.png) | ![costs](docs/figures/oos_cost_distribution.png) |
+| **L-shaped convergence** | **C++ solver vs HiGHS** |
+| ![benders](docs/figures/benders.png) | ![benchmark](docs/figures/benchmark.png) |
 
 ## Status
 
 | Phase | Content | State |
 |---|---|---|
 | 1 | Python reference solvers: revised simplex and Mehrotra interior point | **done** |
-| 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **done** (M5 results below) |
-| 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | **done** |
-| 4 | Sparse C++ simplex core via pybind11, benchmarks | **done** (Netlib benchmarks not yet run) |
-| 5 | Write-up, plots, interactive demo | planned |
-| 6 | (Optional) branch-and-bound for MILP (facility location) | planned |
+| 2 | Supply-chain planning model and demand-forecasting pipeline on M5 | **done** |
+| 3 | Two-stage stochastic LP, Benders with stabilisation, sensitivity analysis | **done** |
+| 4 | Sparse C++ simplex (LU, Devex, row-wise PRICE) via pybind11, benchmarks | **done** |
+| 5 | Math write-up, figures, interactive demo, CI | **done** |
+| – | Possible extensions: Netlib benchmarks, dual simplex, MILP facility location | open |
 
 ## Quick start
 
@@ -36,7 +86,23 @@ for method in ("simplex", "ipm", "highs"):
     print(solve(lp, method).summary(), end="\n\n")
 ```
 
-## The mathematics
+### Reproducing the results
+
+The M5 files (`calendar.csv`, `sales_train_evaluation.csv`, `sell_prices.csv`)
+come from [Kaggle](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data).
+Pass their folder as `--m5-dir`.
+
+| Command | Produces |
+|---|---|
+| `python scripts/run_plan.py --data m5 --m5-dir DIR --backtest --methods highs simplex ipm` | Phase 2 forecasts, backtest and plan (`reports/m5/`) |
+| `python scripts/forecast_experiments.py --m5-dir DIR --split validation` | forecast bias study |
+| `python scripts/run_stochastic.py --m5-dir DIR --benders --sensitivity` | Phase 3 scenarios, plans, VSS, Benders (`reports/stochastic/`) |
+| `python scripts/benchmark_cpp.py --m5-dir DIR` | Phase 4 solver benchmark (`reports/benchmark/`) |
+| `python scripts/export_demo.py --m5-dir DIR` | data for the interactive demo (`docs/demo/data.json`) |
+
+## Method notes
+
+Full derivations are in **[docs/math.md](docs/math.md)**. In brief:
 
 ### Problem form
 
@@ -409,14 +475,25 @@ The Python simplex is only run where its dense matrices fit in memory.
 
 ## Testing
 
-`tests/` checks every solver on:
+195 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
+cover:
 
-* textbook problems with known answers (Wyndor Glass, Dantzig's transportation
-  problem, Klee-Minty cubes, Beale's degenerate example);
-* infeasible, unbounded, redundant-row and free-variable cases;
-* random feasible, bounded LPs with mixed bound types, compared with HiGHS on
-  objective, primal solution, duals and reduced costs, plus a direct KKT check
-  (primal and dual feasibility, zero duality gap).
+* **Every solver:** textbook problems with known answers (Wyndor Glass,
+  Dantzig's transportation problem, Klee-Minty cubes, Beale's degenerate
+  example); infeasible, unbounded, redundant-row and free-variable cases; and
+  random LPs with mixed bound types compared with HiGHS on objective, primal
+  solution, duals and reduced costs. KKT conditions are checked directly.
+* **The C++ code:** the sparse LU against numpy, identical pivots to the
+  Python simplex in Dantzig mode, Devex and row-wise PRICE against
+  column-wise, and the refactorisation frequency.
+* **Planning model:** physical consistency (flow balance, capacity, storage),
+  and shadow prices verified as subgradients by re-solving.
+* **Stochastic programming:** EV ≤ WS ≤ RP ≤ EEV, recourse duals as
+  subgradients, complete recourse, and Benders (all three modes) equal to the
+  extensive form.
+* **Forecasting and data:** the M5 loader on fake raw files, quantile ordering,
+  and leakage tests showing that data after the forecast origin cannot change
+  a forecast or a scenario.
 
 ## Layout
 
@@ -446,5 +523,11 @@ scripts/
   forecast_experiments.py  forecaster variants on validation / test origins
   run_stochastic.py      Phase 3: scenarios, stochastic plan, OOS evaluation, sensitivity
   benchmark_cpp.py       Phase 4: C++ vs Python simplex vs HiGHS
+  export_demo.py         data for the interactive demo
+docs/
+  math.md        derivations for every method
+  demo/          interactive demo (index.html + data.json)
+  figures/       figures used in this README
 tests/
+.github/workflows/ci.yml
 ```

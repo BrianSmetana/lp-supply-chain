@@ -5,6 +5,7 @@ __pycache__/
 build/
 dist/
 *.pyc
+.claude/
 # M5 data is licensed by Kaggle for the competition: download it, don't commit it.
 data/
 reports/

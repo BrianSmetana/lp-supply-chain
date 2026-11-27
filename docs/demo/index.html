@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Supply Plan Explorer</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a single reading column of numbered-free sections; each section pairs controls or a caption with one chart. */
+:root {
+  --bg: #f4f6f7; --surface: #ffffff; --ink: #14212b; --muted: #5a6b77; --line: #d7dee3;
+  --accent: #0f7c8c; --accent-soft: #d5ecef; --ev: #c07a12; --ev-soft: #f6e6cc;
+  --grid: #e6ebee; --bad: #b4402e;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f171d; --surface: #16212a; --ink: #e3eaee; --muted: #93a4b0; --line: #2a3945;
+  --accent: #3fb4c4; --accent-soft: #163c44; --ev: #e2a243; --ev-soft: #3f3018;
+  --grid: #22303a; --bad: #e07560; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0f171d; --surface: #16212a; --ink: #e3eaee; --muted: #93a4b0; --line: #2a3945;
+  --accent: #3fb4c4; --accent-soft: #163c44; --ev: #e2a243; --ev-soft: #3f3018;
+  --grid: #22303a; --bad: #e07560; color-scheme: dark; }
+
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body); }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: clamp(28px, 4.2vw, 42px); font-weight: 800; line-height: 1.08; }
+h2 { font-size: 22px; font-weight: 800; }
+h3 { font-size: 15px; font-weight: 600; font-family: var(--f-body); }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+.eyebrow { font: 500 12px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.mono, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+header { display: grid; gap: 12px; }
+section { display: grid; gap: 16px; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-width: 0; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kpi { display: grid; gap: 4px; }
+.kpi .v { font: 500 24px/1.1 var(--f-mono); font-variant-numeric: tabular-nums; }
+.kpi .l { font-size: 13px; color: var(--muted); }
+.row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .row { grid-template-columns: minmax(0, 1fr); } }
+.controls { display: grid; gap: 18px; }
+.control { display: grid; gap: 6px; }
+.control label { font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
+.control label output { font-family: var(--f-mono); color: var(--accent); font-weight: 500; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg button { font: 500 13px var(--f-body); padding: 5px 10px; border-radius: 4px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
+@media (max-width: 520px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.stat { display: grid; gap: 2px; border-left: 2px solid var(--line); padding-left: 10px; }
+.stat .v { font: 500 17px var(--f-mono); font-variant-numeric: tabular-nums; }
+.stat .l { font-size: 12.5px; color: var(--muted); }
+.stat.sp { border-color: var(--accent); }
+.stat.ev { border-color: var(--ev); }
+.chart { width: 100%; height: auto; display: block; }
+.chart text { fill: var(--muted); font: 11px var(--f-mono); }
+.chart .axis { stroke: var(--line); }
+.chart .gridline { stroke: var(--grid); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 12px; height: 3px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { font: 500 12px var(--f-mono); color: var(--muted); letter-spacing: 0.03em; }
+td { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+td:first-child { font-family: var(--f-body); }
+tr.best td { color: var(--accent); font-weight: 500; }
+.note { font-size: 13px; color: var(--muted); }
+.cell { cursor: pointer; }
+.cell:hover { stroke: var(--ink); stroke-width: 1; }
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; display: grid; gap: 6px; }
+#loading { color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .chart .anim { transition: opacity .2s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Walmart M5 · 3 plants · 3 DCs · 10 stores · 13 weeks</div>
+    <h1>Supply Plan Explorer</h1>
+    <p class="muted">A 13-week production and distribution plan for the Walmart M5 stores, made with a two-stage
+      stochastic program over 50 demand scenarios and compared with a plan built on average demand.
+      Change the lost-sale penalty and plant capacity to see how much modelling uncertainty is worth.</p>
+    <div class="kpis" id="kpis" aria-live="polite"><div id="loading">Loading results…</div></div>
+  </header>
+
+  <section aria-labelledby="whatif-h">
+    <div class="eyebrow">What if</div>
+    <h2 id="whatif-h">Value of planning for uncertainty</h2>
+    <div class="row">
+      <div class="card controls">
+        <div class="control">
+          <label for="pen">Lost-sale penalty <output id="pen-out" for="pen"></output></label>
+          <input type="range" id="pen" min="0" max="6" step="1" value="2">
+          <span class="note">Cost of one unmet unit of demand, as a multiple of its shelf price.</span>
+        </div>
+        <div class="control">
+          <label for="cap">Plant capacity <output id="cap-out" for="cap"></output></label>
+          <input type="range" id="cap" min="0" max="4" step="1" value="2">
+          <span class="note">Regular capacity as a multiple of average weekly demand (15 % overtime on top).</span>
+        </div>
+        <div class="control">
+          <span class="h3" id="metric-label" style="font-weight:600;font-size:14px">Map colour</span>
+          <div class="seg" role="group" aria-labelledby="metric-label" id="metric"></div>
+        </div>
+      </div>
+      <div class="card" style="display:grid;gap:14px">
+        <div class="stats" id="cell-stats"></div>
+        <svg class="chart" id="heat" viewBox="0 0 640 260" role="img" aria-label="Grid of results over penalty and capacity"></svg>
+        <p class="note" id="heat-note"></p>
+      </div>
+    </div>
+    <div class="card" style="display:grid;gap:10px">
+      <h3>Value of one more unit of capacity, by plant</h3>
+      <svg class="chart" id="capval" viewBox="0 0 640 120" role="img" aria-label="Expected shadow price of capacity per plant"></svg>
+      <p class="note">Expected shadow price of the capacity constraint, averaged over the 13 weeks. A positive value means the plant runs at its limit, and the price is what one more unit of capacity would save.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="net-h">
+    <div class="eyebrow">Network</div>
+    <h2 id="net-h">Where the stochastic plan ships</h2>
+    <div class="card" style="display:grid;gap:10px">
+      <svg class="chart" id="map" viewBox="0 0 720 360" role="img" aria-label="Map of plants, DCs and stores with planned flows"></svg>
+      <div class="legend">
+        <span style="--c: var(--ev)">plant → DC (first stage)</span>
+        <span style="--c: var(--accent)">DC → store (expected over scenarios)</span>
+      </div>
+      <p class="note">Base case: penalty 1.5 × price, capacity 1.05. Line width is proportional to 13-week units. The Reno plant cannot cover California on its own, so some West Coast demand is served from Memphis through the Texas DC.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="fc-h">
+    <div class="eyebrow">Forecast</div>
+    <h2 id="fc-h">Weekly demand with 10–90 % bands</h2>
+    <div class="card" style="display:grid;gap:12px">
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+        <label for="store" class="note">Store</label><select id="store"></select>
+        <label for="cat" class="note">Category</label><select id="cat"></select>
+      </div>
+      <svg class="chart" id="fan" viewBox="0 0 720 280" role="img" aria-label="Forecast fan chart"></svg>
+      <div class="legend">
+        <span style="--c: var(--muted)">history</span>
+        <span style="--c: var(--ink)">actual (held out)</span>
+        <span style="--c: var(--accent)">median forecast and 10–90 % band</span>
+      </div>
+      <p class="note" id="bt-note"></p>
+    </div>
+  </section>
+
+  <section aria-labelledby="oos-h">
+    <div class="eyebrow">Out of sample</div>
+    <h2 id="oos-h">Cost across scenarios the plans never saw</h2>
+    <div class="card" style="display:grid;gap:12px">
+      <svg class="chart" id="hist" viewBox="0 0 720 230" role="img" aria-label="Histogram of out-of-sample costs"></svg>
+      <div class="legend">
+        <span style="--c: var(--ev)">plan on mean demand</span>
+        <span style="--c: var(--accent)">stochastic plan</span>
+      </div>
+      <div class="scroll"><table id="plans"></table></div>
+      <p class="note">Scenarios come from the other half of the historical forecast errors. "Realised" is the 13 weeks that actually happened: one draw, near the median, where the stochastic plan's extra buffer was not needed.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="sol-h">
+    <div class="eyebrow">Solvers</div>
+    <h2 id="sol-h">From-scratch solvers against HiGHS</h2>
+    <div class="card" style="display:grid;gap:12px">
+      <svg class="chart" id="bench" viewBox="0 0 720 300" role="img" aria-label="Solve time against problem size"></svg>
+      <div class="legend" id="bench-legend"></div>
+      <p class="note">Two-stage extensive forms with 1 to 50 scenarios, up to 92,235 columns. All solvers reach the same optimum to within 2 × 10⁻¹⁶.</p>
+      <div class="scroll"><table id="benders"></table></div>
+    </div>
+  </section>
+
+  <footer>
+    <div>Built with <span class="mono">lpcore</span> (Python and C++ solvers) and <span class="mono">supplychain</span>; derivations in <span class="mono">docs/math.md</span>.</div>
+    <div id="gen"></div>
+  </footer>
+</div>
+
+<script>
+(async function () {
+  const $ = (id) => document.getElementById(id);
+  const NS = "http://www.w3.org/2000/svg";
+  const fmtUSD = (v, d = 0) => "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: d });
+  const fmtM = (v) => "$" + (v / 1e6).toFixed(3) + "M";
+  const fmtK = (v) => (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(0) + "k" : String(Math.round(v)));
+  const pct = (v, d = 2) => (v * 100).toFixed(d) + "%";
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  function el(tag, attrs = {}, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function text(parent, x, y, s, attrs = {}) { const t = el("text", { x, y, ...attrs }, parent); t.textContent = s; return t; }
+  function clear(svg) { while (svg.firstChild) svg.removeChild(svg.firstChild); }
+
+  let D;
+  try {
+    const res = await fetch("data.json");
+    if (!res.ok) throw new Error(res.status + " " + res.statusText);
+    D = await res.json();
+  } catch (err) {
+    $("kpis").innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "note";
+    p.textContent = "Could not load data.json (" + err.message + "). Serve the docs/demo folder over HTTP, for example with `python -m http.server`, rather than opening the file directly.";
+    $("kpis").appendChild(p);
+    return;
+  }
+
+  const meta = D.meta;
+  const base = D.grid.find((c) => c.penalty === meta.base[0] && c.capacity === meta.base[1]);
+  const plans = Object.fromEntries(D.plans.map((p) => [p.plan, p]));
+  const sp = plans["SP (bootstrap)"], ev = plans["EV (scenario mean)"];
+
+  // ------------------------------------------------------------------ KPIs
+  const kpis = [
+    [fmtM(sp.oos_cost), "expected 13-week cost, stochastic plan (out of sample)"],
+    [fmtUSD(ev.oos_cost - sp.oos_cost), "saved against planning on mean demand"],
+    [pct(sp.oos_fill, 1), "expected fill rate (mean-demand plan " + pct(ev.oos_fill, 1) + ")"],
+    [fmtUSD(sp.oos_cost_p95 ? ev.oos_cost_p95 - sp.oos_cost_p95 : 0), "lower 95th-percentile cost"],
+  ];
+  $("kpis").innerHTML = "";
+  for (const [v, l] of kpis) {
+    const d = document.createElement("div");
+    d.className = "card kpi";
+    d.innerHTML = '<div class="v"></div><div class="l"></div>';
+    d.querySelector(".v").textContent = v;
+    d.querySelector(".l").textContent = l;
+    $("kpis").appendChild(d);
+  }
+  $("gen").textContent = "Plan window " + meta.plan_window[0] + " to " + meta.plan_window[1] + " · " +
+    meta.scenarios + " scenarios · results generated " + meta.generated + ".";
+
+  // -------------------------------------------------------------- what-if
+  const P = meta.penalties, C = meta.capacities;
+  const cellAt = (pi, ci) => D.grid.find((c) => c.penalty === P[pi] && c.capacity === C[ci]);
+  const metrics = {
+    vss: { label: "VSS % of cost", get: (c) => c.VSS / c.RP, fmt: (v) => pct(v) },
+    fill: { label: "Fill rate", get: (c) => c.sp_fill, fmt: (v) => pct(v, 1) },
+    units: { label: "Extra units vs mean plan", get: (c) => c.sp_units - c.ev_units, fmt: (v) => fmtK(v) },
+    reno: { label: "Reno capacity value", get: (c) => c.capacity_value.PLANT_RENO, fmt: (v) => "$" + v.toFixed(2) },
+  };
+  let metric = "vss";
+  for (const [key, m] of Object.entries(metrics)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = m.label;
+    b.setAttribute("aria-pressed", key === metric);
+    b.addEventListener("click", () => {
+      metric = key;
+      for (const x of $("metric").children) x.setAttribute("aria-pressed", x === b);
+      drawWhatIf();
+    });
+    $("metric").appendChild(b);
+  }
+  $("pen").addEventListener("input", drawWhatIf);
+  $("cap").addEventListener("input", drawWhatIf);
+
+  function mix(a, b, t) {
+    const pa = a.match(/\w\w/g).map((h) => parseInt(h, 16)), pb = b.match(/\w\w/g).map((h) => parseInt(h, 16));
+    return "rgb(" + pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(",") + ")";
+  }
+
+  function drawWhatIf() {
+    const pi = +$("pen").value, ci = +$("cap").value;
+    $("pen-out").textContent = P[pi] + " × price";
+    $("cap-out").textContent = C[ci].toFixed(2) + " × demand";
+    const c = cellAt(pi, ci);
+    const stats = [
+      ["sp", fmtUSD(c.VSS), "value of the stochastic solution (" + pct(c.VSS / c.RP) + ")"],
+      ["sp", pct(c.sp_fill), "fill rate, stochastic plan"],
+      ["ev", pct(c.ev_fill), "fill rate, mean-demand plan"],
+      ["sp", fmtK(c.sp_units), "units produced, stochastic"],
+      ["ev", fmtK(c.ev_units), "units produced, mean-demand"],
+      ["sp", fmtK(c.avg_dc_inventory), "average DC inventory, units"],
+    ];
+    $("cell-stats").innerHTML = "";
+    for (const [cls, v, l] of stats) {
+      const d = document.createElement("div");
+      d.className = "stat " + cls;
+      d.innerHTML = '<span class="v"></span><span class="l"></span>';
+      d.querySelector(".v").textContent = v;
+      d.querySelector(".l").textContent = l;
+      $("cell-stats").appendChild(d);
+    }
+
+    // heat map: penalties across, capacities down
+    const svg = $("heat"); clear(svg);
+    const m = metrics[metric];
+    const vals = D.grid.map(m.get), lo = Math.min(...vals), hi = Math.max(...vals);
+    const x0 = 120, y0 = 26, cw = (640 - x0 - 8) / P.length, ch = (260 - y0 - 30) / C.length;
+    const cLo = css("--surface").replace("#", ""), cHi = css("--accent").replace("#", "");
+    text(svg, x0, 14, "lost-sale penalty (× price) →");
+    text(svg, 4, y0 + 10, "capacity ↓");
+    P.forEach((p, i) => text(svg, x0 + i * cw + cw / 2, 260 - 10, p + "×", { "text-anchor": "middle" }));
+    C.forEach((cap, j) => text(svg, x0 - 10, y0 + j * ch + ch / 2 + 4, cap.toFixed(2), { "text-anchor": "end" }));
+    P.forEach((p, i) => C.forEach((cap, j) => {
+      const cell = cellAt(i, j), v = m.get(cell), t = hi > lo ? (v - lo) / (hi - lo) : 0.5;
+      const r = el("rect", { x: x0 + i * cw + 1, y: y0 + j * ch + 1, width: cw - 2, height: ch - 2, rx: 2,
+        fill: mix(cLo.length === 6 ? cLo : "ffffff", cHi.length === 6 ? cHi : "0f7c8c", 0.12 + 0.88 * t),
+        class: "cell", tabindex: 0, role: "button",
+        "aria-label": "penalty " + p + ", capacity " + cap + ": " + m.fmt(v) }, svg);
+      const pick = () => { $("pen").value = i; $("cap").value = j; drawWhatIf(); };
+      r.addEventListener("click", pick);
+      r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      const lab = text(svg, x0 + i * cw + cw / 2, y0 + j * ch + ch / 2 + 4, m.fmt(v), { "text-anchor": "middle", "pointer-events": "none" });
+      lab.style.fill = t > 0.55 ? css("--surface") : css("--ink");
+      if (i === pi && j === ci) el("rect", { x: x0 + i * cw + 1, y: y0 + j * ch + 1, width: cw - 2, height: ch - 2, rx: 2,
+        fill: "none", stroke: css("--ink"), "stroke-width": 2, "pointer-events": "none" }, svg);
+    }));
+    $("heat-note").textContent = "Colour shows " + m.label + " for every combination (" + m.fmt(lo) + " to " +
+      m.fmt(hi) + "). Select a cell to load it. The mean-demand plan ignores the penalty, so its fill rate stays near " +
+      pct(c.ev_fill, 1) + " while the stochastic plan moves along the newsvendor trade-off.";
+
+    // capacity value bars
+    const cv = $("capval"); clear(cv);
+    const plants = Object.keys(c.capacity_value);
+    const maxV = Math.max(0.6, ...D.grid.flatMap((g) => Object.values(g.capacity_value)));
+    plants.forEach((p, k) => {
+      const track = 640 - 120 - 120, y = 10 + k * 34, v = Math.max(0, c.capacity_value[p]), w = track * v / maxV;
+      text(cv, 0, y + 15, p.replace("PLANT_", "").replace(/^(.)(.*)$/, (_, a, b) => a + b.toLowerCase()));
+      el("rect", { x: 110, y, width: track, height: 20, fill: css("--grid"), rx: 2 }, cv);
+      el("rect", { x: 110, y, width: Math.max(w, 1), height: 20, fill: css("--accent"), rx: 2 }, cv);
+      text(cv, 636, y + 15, "$" + v.toFixed(3) + " / unit", { "text-anchor": "end" });
+    });
+  }
+  drawWhatIf();
+
+  // ----------------------------------------------------------------- map
+  (function drawMap() {
+    const svg = $("map"), N = D.network;
+    const all = [...N.stores, ...N.dcs, ...N.plants];
+    const lons = all.map((s) => s.lon), lats = all.map((s) => s.lat);
+    const lonMin = Math.min(...lons) - 3, lonMax = Math.max(...lons) + 3, latMin = Math.min(...lats) - 2.5, latMax = Math.max(...lats) + 2.5;
+    const kx = Math.cos((latMin + latMax) / 2 * Math.PI / 180);
+    const W = 720, H = 360, sx = (W - 40) / ((lonMax - lonMin) * kx), sy = (H - 40) / (latMax - latMin), s = Math.min(sx, sy);
+    const X = (lon) => 20 + (lon - lonMin) * kx * s, Y = (lat) => H - 20 - (lat - latMin) * s;
+    for (let lon = Math.ceil(lonMin / 5) * 5; lon <= lonMax; lon += 5)
+      el("line", { x1: X(lon), y1: 0, x2: X(lon), y2: H, class: "gridline" }, svg);
+    for (let lat = Math.ceil(latMin / 5) * 5; lat <= latMax; lat += 5)
+      el("line", { x1: 0, y1: Y(lat), x2: W, y2: Y(lat), class: "gridline" }, svg);
+    const F = N.flows, maxF = Math.max(...F.plant_dc.flat(), ...F.dc_store.flat());
+    const width = (v) => 0.6 + 9 * Math.sqrt(v / maxF);
+    F.plant_dc.forEach((row, p) => row.forEach((v, w) => { if (v > maxF * 0.002)
+      el("line", { x1: X(N.plants[p].lon), y1: Y(N.plants[p].lat), x2: X(N.dcs[w].lon), y2: Y(N.dcs[w].lat),
+        stroke: css("--ev"), "stroke-width": width(v), "stroke-linecap": "round", opacity: 0.75 }, svg); }));
+    F.dc_store.forEach((row, w) => row.forEach((v, r) => { if (v > maxF * 0.002)
+      el("line", { x1: X(N.dcs[w].lon), y1: Y(N.dcs[w].lat), x2: X(N.stores[r].lon), y2: Y(N.stores[r].lat),
+        stroke: css("--accent"), "stroke-width": width(v), "stroke-linecap": "round", opacity: 0.8 }, svg); }));
+    // Labels sit on the far side of each node from the hub it connects to, so
+    // tight clusters (the three Wisconsin stores round Janesville) fan outwards.
+    const label = (s, from, str, dist) => {
+      const x = X(s.lon), y = Y(s.lat);
+      let dx = x - from[0], dy = y - from[1];
+      const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+      const t = text(svg, x + dx * dist, y + dy * dist + 4, str,
+        { "text-anchor": Math.abs(dx) < 0.35 ? "middle" : dx > 0 ? "start" : "end" });
+      t.style.fill = css("--ink");
+    };
+    const pt = (s) => [X(s.lon), Y(s.lat)];
+    const mainDc = N.stores.map((_, r) => F.dc_store.reduce((best, row, w) => (row[r] > F.dc_store[best][r] ? w : best), 0));
+    const centroid = (pts) => [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
+    N.plants.forEach((s) => el("rect", { x: X(s.lon) - 6, y: Y(s.lat) - 6, width: 12, height: 12, fill: css("--ev"), stroke: css("--surface"), "stroke-width": 2 }, svg));
+    N.dcs.forEach((s) => { const x = X(s.lon), y = Y(s.lat);
+      el("rect", { x: x - 6, y: y - 6, width: 12, height: 12, fill: css("--ink"), stroke: css("--surface"), "stroke-width": 2, transform: `rotate(45 ${x} ${y})` }, svg); });
+    N.stores.forEach((s) => el("circle", { cx: X(s.lon), cy: Y(s.lat), r: 4.5, fill: css("--accent"), stroke: css("--surface"), "stroke-width": 1.5 }, svg));
+    N.stores.forEach((s, r) => label(s, pt(N.dcs[mainDc[r]]), s.id, 10));
+    N.dcs.forEach((s, w) => {
+      const own = N.stores.filter((_, r) => mainDc[r] === w).map(pt);
+      label(s, own.length ? centroid(own) : [X(s.lon), 0], s.city.split(",")[0] + " DC", 14);
+    });
+    const dcCentre = centroid(N.dcs.map(pt));
+    N.plants.forEach((s) => label(s, dcCentre, s.city.split(",")[0] + " plant", 12));
+  })();
+
+  // ------------------------------------------------------------ forecast
+  const stores = [...new Set(D.forecast.map((f) => f.store))], cats = [...new Set(D.forecast.map((f) => f.cat))];
+  for (const s of stores) $("store").add(new Option(s, s));
+  for (const c of cats) $("cat").add(new Option(c[0] + c.slice(1).toLowerCase(), c));
+  $("store").value = "CA_3"; $("cat").value = "FOODS";
+  $("store").addEventListener("change", drawFan);
+  $("cat").addEventListener("change", drawFan);
+  function drawFan() {
+    const f = D.forecast.find((x) => x.store === $("store").value && x.cat === $("cat").value);
+    const svg = $("fan"); clear(svg);
+    const W = 720, H = 280, L = 58, R = 12, T = 12, B = 30;
+    const hist = f.history, win = f.window, n = hist.length + win.length;
+    const vals = [...hist.map((h) => h[1]), ...win.flatMap((w) => [w[1], w[3], w[4]])];
+    let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const X = (i) => L + (W - L - R) * i / (n - 1), Y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+    for (let k = 0; k <= 4; k++) {
+      const v = lo + (hi - lo) * k / 4;
+      el("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: "gridline" }, svg);
+      text(svg, L - 6, Y(v) + 4, fmtK(v), { "text-anchor": "end" });
+    }
+    [0, 13, 26, 39, hist.length, n - 1].forEach((i) => {
+      const d = i < hist.length ? hist[i][0] : win[i - hist.length][0];
+      text(svg, X(i), H - 10, d.slice(0, 7), { "text-anchor": i === 0 ? "start" : i === n - 1 ? "end" : "middle" });
+    });
+    const off = hist.length;
+    const band = win.map((w, k) => `${X(off + k)},${Y(w[3])}`).concat(win.slice().reverse().map((w, k) => `${X(off + win.length - 1 - k)},${Y(w[1])}`));
+    el("polygon", { points: band.join(" "), fill: css("--accent-soft"), stroke: "none" }, svg);
+    el("line", { x1: X(off - 0.5), x2: X(off - 0.5), y1: T, y2: H - B, stroke: css("--line"), "stroke-dasharray": "3 3" }, svg);
+    const path = (pts, stroke, w) => el("polyline", { points: pts.join(" "), fill: "none", stroke, "stroke-width": w, "stroke-linejoin": "round" }, svg);
+    path(hist.map((h, i) => `${X(i)},${Y(h[1])}`), css("--muted"), 1.3);
+    path(win.map((w, k) => `${X(off + k)},${Y(w[4])}`), css("--ink"), 2);
+    path(win.map((w, k) => `${X(off + k)},${Y(w[2])}`), css("--accent"), 2);
+    text(svg, X(off) + 4, T + 12, "plan window");
+    const inside = win.filter((w) => w[4] >= w[1] && w[4] <= w[3]).length;
+    const err = win.reduce((a, w) => a + Math.abs(w[2] - w[4]), 0) / win.reduce((a, w) => a + w[4], 0);
+    const gbm = (D.backtest || []).find((b) => b.model === "gbm");
+    $("bt-note").textContent = `This series: ${inside} of ${win.length} weeks inside the band, error ${pct(err, 1)} of demand.` +
+      (gbm ? ` Across all 30 series and six backtest origins the model's error is ${pct(gbm.wape, 1)} with ${pct(gbm.coverage, 1)} band coverage.` : "");
+  }
+  drawFan();
+
+  // ------------------------------------------------------- OOS histogram
+  (function drawHist() {
+    const svg = $("hist"), a = D.oos_costs.EV || [], b = D.oos_costs.SP || [];
+    if (!a.length) return;
+    const W = 720, H = 230, L = 46, R = 10, T = 10, B = 30, bins = 22;
+    const lo = Math.min(...a, ...b), hi = Math.max(...a, ...b), step = (hi - lo) / bins;
+    const count = (arr) => { const c = new Array(bins).fill(0); arr.forEach((v) => c[Math.min(bins - 1, Math.floor((v - lo) / step))]++); return c; };
+    const ca = count(a), cb = count(b), mx = Math.max(...ca, ...cb);
+    const bw = (W - L - R) / bins, Y = (v) => T + (H - T - B) * (1 - v / mx);
+    for (let k = 0; k <= mx; k += Math.max(1, Math.round(mx / 4))) {
+      el("line", { x1: L, x2: W - R, y1: Y(k), y2: Y(k), class: "gridline" }, svg);
+      text(svg, L - 6, Y(k) + 4, k, { "text-anchor": "end" });
+    }
+    for (let i = 0; i < bins; i++) {
+      el("rect", { x: L + i * bw + 1, y: Y(ca[i]), width: bw / 2 - 1, height: H - B - Y(ca[i]), fill: css("--ev") }, svg);
+      el("rect", { x: L + i * bw + bw / 2, y: Y(cb[i]), width: bw / 2 - 1, height: H - B - Y(cb[i]), fill: css("--accent") }, svg);
+    }
+    for (let k = 0; k <= 4; k++) {
+      const v = lo + (hi - lo) * k / 4;
+      text(svg, L + (W - L - R) * k / 4, H - 10, "$" + (v / 1e6).toFixed(2) + "M",
+        { "text-anchor": k === 0 ? "start" : k === 4 ? "end" : "middle" });
+    }
+    const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;
+    [[mean(a), "--ev"], [mean(b), "--accent"]].forEach(([m, c]) => {
+      const x = L + (W - L - R) * (m - lo) / (hi - lo);
+      el("line", { x1: x, x2: x, y1: T, y2: H - B, stroke: css(c), "stroke-width": 2, "stroke-dasharray": "4 3" }, svg);
+    });
+  })();
+
+  (function planTable() {
+    const t = $("plans");
+    const cols = [["plan", "Plan", (v) => v], ["oos_cost", "Expected cost", fmtM], ["oos_cost_p95", "95th pct", fmtM],
+      ["oos_fill", "Fill rate", (v) => pct(v, 1)], ["actual_cost", "Realised cost", fmtM], ["actual_fill", "Realised fill", (v) => pct(v, 1)]];
+    const head = t.createTHead().insertRow();
+    cols.forEach(([, h]) => { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); });
+    const body = t.createTBody(), best = Math.min(...D.plans.map((p) => p.oos_cost));
+    const names = { "median (Phase 2)": "Median forecast (deterministic)", "EV (scenario mean)": "Mean demand (deterministic)",
+      "SP (bootstrap)": "Stochastic, correlated scenarios", "SP (independent)": "Stochastic, independent scenarios" };
+    D.plans.forEach((p) => {
+      const tr = body.insertRow();
+      if (p.oos_cost === best) tr.className = "best";
+      cols.forEach(([k, , f]) => { tr.insertCell().textContent = k === "plan" ? (names[p.plan] || p.plan) : f(p[k]); });
+    });
+  })();
+
+  // ---------------------------------------------------------- benchmark
+  (function drawBench() {
+    const svg = $("bench"), rows = D.benchmark.filter((r) => r.status === "optimal");
+    const methods = [["simplex", "Python simplex", "--muted"], ["cpp-dantzig", "C++ Dantzig", "--ev"],
+      ["cpp-devex", "C++ Devex + row PRICE", "--accent"], ["highs-ds", "HiGHS dual simplex", "--ink"]];
+    const W = 720, H = 300, L = 54, R = 14, T = 12, B = 34;
+    const xs = rows.map((r) => r.cols), ys = rows.map((r) => r.seconds);
+    const lx0 = Math.log10(Math.min(...xs)) - 0.05, lx1 = Math.log10(Math.max(...xs)) + 0.05;
+    const ly0 = Math.floor(Math.log10(Math.min(...ys))), ly1 = Math.ceil(Math.log10(Math.max(...ys)));
+    const X = (v) => L + (W - L - R) * (Math.log10(v) - lx0) / (lx1 - lx0), Y = (v) => T + (H - T - B) * (1 - (Math.log10(v) - ly0) / (ly1 - ly0));
+    for (let e = ly0; e <= ly1; e++) {
+      el("line", { x1: L, x2: W - R, y1: Y(10 ** e), y2: Y(10 ** e), class: "gridline" }, svg);
+      text(svg, L - 6, Y(10 ** e) + 4, e >= 0 ? (10 ** e) + " s" : (10 ** e).toPrecision(1) + " s", { "text-anchor": "end" });
+    }
+    [2000, 5000, 10000, 20000, 50000, 90000].forEach((v) => { if (Math.log10(v) >= lx0 && Math.log10(v) <= lx1) text(svg, X(v), H - 12, fmtK(v), { "text-anchor": "middle" }); });
+    text(svg, W - R, H - 0, "columns", { "text-anchor": "end" });
+    const legend = $("bench-legend");
+    methods.forEach(([m, label, c]) => {
+      const pts = rows.filter((r) => r.method === m).sort((a, b) => a.cols - b.cols);
+      if (!pts.length) return;
+      el("polyline", { points: pts.map((r) => `${X(r.cols)},${Y(r.seconds)}`).join(" "), fill: "none", stroke: css(c), "stroke-width": 2 }, svg);
+      pts.forEach((r) => el("circle", { cx: X(r.cols), cy: Y(r.seconds), r: 3, fill: css(c) }, svg));
+      const s = document.createElement("span"); s.style.setProperty("--c", css(c)); s.textContent = label; legend.appendChild(s);
+    });
+    const big = (m) => rows.find((r) => r.method === m && r.instance === "SP-50");
+    const dv = big("cpp-devex"), hs = big("highs-ds");
+    if (dv && hs) text(svg, X(dv.cols) - 6, Y(dv.seconds) - 8, (dv.seconds / hs.seconds).toFixed(1) + "× HiGHS", { "text-anchor": "end" });
+  })();
+
+  (function bendersTable() {
+    if (!D.benders.length) return;
+    const t = $("benders");
+    const head = t.createTHead().insertRow();
+    ["L-shaped method (50 scenarios)", "Iterations", "Cuts", "Time", "vs extensive form"].forEach((h) => { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); });
+    const body = t.createTBody(), names = { none: "Plain cutting planes", trust_region: "Trust region", level: "Level bundle" };
+    const fastest = Math.min(...D.benders.map((b) => b.seconds));
+    D.benders.forEach((b) => {
+      const tr = body.insertRow();
+      if (b.seconds === fastest) tr.className = "best";
+      [names[b.mode] || b.mode, b.iterations, b.cuts.toLocaleString("en-US"), Math.round(b.seconds) + " s", b.rel_diff_vs_extensive.toExponential(1)]
+        .forEach((v) => { tr.insertCell().textContent = v; });
+    });
+  })();
+})();
+</script>
+
+</html>
