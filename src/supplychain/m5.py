@@ -62,6 +62,7 @@ def load_weekly(path: str | Path = DEFAULT_DIR, cache: str | Path | None = CACHE
     )
     daily = (
         sales.groupby(["store_id", "cat_id"], observed=True)[day_cols].sum()
+        .copy()  # consolidate the ~1,900 day columns before reshaping
         .reset_index()
         .melt(id_vars=["store_id", "cat_id"], var_name="d", value_name="units")
     )

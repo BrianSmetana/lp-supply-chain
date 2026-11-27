@@ -9,7 +9,7 @@ supply-chain planning under uncertain demand.
 | Phase | Content | State |
 |---|---|---|
 | 1 | Python reference solvers: revised simplex and Mehrotra interior point | **done** |
-| 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **built**, validated on synthetic data, awaiting M5 run |
+| 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **done** (M5 results below) |
 | 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | planned |
 | 4 | Sparse C++ simplex core via pybind11, benchmarks on Netlib | planned |
 | 5 | Write-up, plots, interactive demo | planned |
@@ -104,12 +104,50 @@ finite-difference re-solves: every dual must lie between the left and right
 derivatives of the optimal cost.
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\run_plan.py --backtest --methods highs simplex ipm
+.\.venv\Scripts\python.exe scripts\run_plan.py --data m5 --m5-dir <folder with the csv files> --backtest --methods highs simplex ipm
 ```
 
-On the plan LP, all three solvers agree to the cent. HiGHS takes about 0.05 s,
-the Python interior-point method about 2 s, and the dense Python simplex about
-8 s. That gap is the motivation for the sparse C++ core in Phase 4.
+### Results on M5
+
+The data gives 30 weekly series × 277 full weeks (2011-01-29 to 2016-05-14).
+The last 13 weeks are held out as the planning window.
+
+**Forecast backtest**: 6 rolling origins from May 2015 to February 2016,
+13-week horizon, measured across all 30 series:
+
+| model | WAPE | bias | 10–90 % coverage |
+|---|---|---|---|
+| quantile GBM | **6.7 %** | −3.0 % | 75.5 % |
+| moving average (8 weeks) | 9.3 % | −2.7 % | – |
+| seasonal naive | 13.0 % | −9.5 % | – |
+
+The GBM wins at every one of the six origins. Two weaknesses are worth
+knowing about:
+
+* **Under-forecasting.** The bias is negative at every origin. Two fixes were
+  tried and did not help: a year-over-year growth feature (WAPE 6.8 %, bias
+  −2.75 %) and a mean (squared-error) loss instead of the median (WAPE 7.0 %,
+  bias −2.6 %). The cause is still open.
+* **Intervals slightly too narrow.** The 10–90 % band covers 75.5 % rather
+  than 80 %, falling to 67 % for the origin spanning Christmas.
+
+**13-week plan** (12 Feb – 14 May 2016): $9.59 M total cost, of which
+production is $8.20 M, inbound freight $0.86 M, outbound freight $0.53 M and
+holding $2 k. Fill rate is 100 % and no overtime is used. HiGHS, the Python
+simplex and the Python interior-point method agree to the cent, taking 0.06 s,
+8.4 s and 2.2 s respectively.
+
+* **Reno capacity is the bottleneck.** Its shadow price averages
+  $0.50/unit in every week, against $0.03 at Memphis and $0 at Columbus.
+  California demand exceeds what Reno can make, so Memphis goods reach San
+  Diego through the Texas DC. That route is roughly as long as shipping
+  Memphis → Bakersfield. The shadow price is the most it is worth paying per
+  unit of extra West Coast capacity.
+* **California stores are the most expensive to serve.** At the margin,
+  Sacramento costs $2.75 per unit for FOODS and $4.12 for HOBBIES.
+* **DC storage never binds.** With a single median forecast there is no reason
+  to build inventory ahead of demand. Demand uncertainty (Phase 3) is what
+  makes buffers worth holding.
 
 ## Testing
 

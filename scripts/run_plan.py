@@ -26,11 +26,11 @@ from supplychain.forecast import GBMForecaster, MovingAverage, Panel, SeasonalNa
 from supplychain.m5 import DEFAULT_DIR, load_weekly, synthetic_weekly
 
 
-def load(choice: str) -> tuple[pd.DataFrame, str]:
+def load(choice: str, m5_dir: str) -> tuple[pd.DataFrame, str]:
     if choice == "synthetic":
         return synthetic_weekly(), "synthetic"
     try:
-        return load_weekly(DEFAULT_DIR), "m5"
+        return load_weekly(m5_dir), "m5"
     except FileNotFoundError as err:
         if choice == "m5":
             raise
@@ -41,13 +41,14 @@ def load(choice: str) -> tuple[pd.DataFrame, str]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", choices=["auto", "m5", "synthetic"], default="auto")
+    ap.add_argument("--m5-dir", default=str(DEFAULT_DIR), help="folder holding the unzipped M5 csv files")
     ap.add_argument("--horizon", type=int, default=13)
     ap.add_argument("--methods", nargs="+", default=["highs"], help="highs, simplex and/or ipm")
     ap.add_argument("--backtest", action="store_true", help="rolling-origin forecast evaluation first")
     ap.add_argument("--out", default="reports")
     args = ap.parse_args()
 
-    weekly, source = load(args.data)
+    weekly, source = load(args.data, args.m5_dir)
     out = Path(args.out) / source
     out.mkdir(parents=True, exist_ok=True)
     panel = Panel.from_weekly(weekly)
