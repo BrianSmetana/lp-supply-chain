@@ -1,0 +1,43 @@
+// Two-phase revised simplex for  min c'x  s.t.  Ax = b, x >= 0,  A sparse (CSC).
+//
+// Same algorithm and pivoting rules as the Python reference
+// (src/lpcore/simplex.py) so the two can be checked against each other:
+// crash basis of positive singleton columns, artificials only where needed,
+// Dantzig pricing with a switch to Bland's rule after a run of degenerate
+// pivots, and ties in the ratio test broken by the largest pivot element.
+// The basis inverse is replaced by a sparse LU factorisation with eta updates
+// (sparse_lu.hpp), refactorised every `refactor_every` pivots.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace lpcore {
+
+enum class Status : int { Optimal = 0, Infeasible = 1, Unbounded = 2, IterationLimit = 3, NumericalError = 4 };
+
+struct SimplexOptions {
+    bool bland = false;          // Bland's rule throughout (else Dantzig with Bland fallback)
+    double tol = 1e-9;           // pricing / pivot tolerance
+    double feas_tol = 1e-7;      // phase-1 infeasibility tolerance (relative to max |b|)
+    long long max_iter = -1;     // -1: max(10000, 50 (m + n))
+    int refactor_every = 50;
+    int bland_after = 50;
+};
+
+struct SimplexResult {
+    Status status = Status::NumericalError;
+    std::vector<double> x, y, s, ray;
+    std::vector<int> basis;
+    long long iterations = 0;
+    int refactorizations = 0;
+    double time_factor = 0, time_solve = 0, time_pricing = 0, time_total = 0;
+    std::string message;
+};
+
+SimplexResult solve_simplex(int m, int n,
+                            const std::vector<int>& Ap, const std::vector<int>& Ai, const std::vector<double>& Ax,
+                            const std::vector<double>& b, const std::vector<double>& c,
+                            const SimplexOptions& opt);
+
+}  // namespace lpcore

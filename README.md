@@ -11,17 +11,22 @@ supply-chain planning under uncertain demand.
 | 1 | Python reference solvers: revised simplex and Mehrotra interior point | **done** |
 | 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **done** (M5 results below) |
 | 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | **done** |
-| 4 | Sparse C++ simplex core via pybind11, benchmarks on Netlib | planned |
+| 4 | Sparse C++ simplex core via pybind11, benchmarks | **done** (Netlib benchmarks not yet run) |
 | 5 | Write-up, plots, interactive demo | planned |
 | 6 | (Optional) branch-and-bound for MILP (facility location) | planned |
 
 ## Quick start
+
+Building the C++ extension needs CMake (3.20 or later) and a C++17 compiler.
+On Windows that means the Visual Studio Build Tools with the C++ workload.
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pytest
 ```
+
+After editing anything in `cpp/`, rerun the `pip install -e` line to rebuild.
 
 ```python
 from lpcore import LinearProgram, solve
@@ -316,6 +321,61 @@ subproblems per iteration are solved in parallel.
 .\.venv\Scripts\python.exe scripts\run_stochastic.py --m5-dir <folder with the csv files> --benders --sensitivity
 ```
 
+## Phase 4: sparse C++ simplex (`cpp/`, `method="cpp"`)
+
+Same algorithm and pivoting rules as the Python reference: crash basis,
+two phases, Dantzig pricing with a Bland fallback, and largest-pivot
+tie-breaking. On Klee-Minty and the plan LP it takes *exactly* the same
+pivots. The data structures are rebuilt for sparsity, with no numerical
+libraries:
+
+* **Sparse LU of the basis**, written from scratch (`sparse_lu.hpp`). It is
+  left-looking (Gilbert–Peierls) with a depth-first search for the nonzero
+  pattern of each sparse triangular solve, partial pivoting, and columns
+  ordered by nonzero count, so the unit columns of a typical basis cause no
+  fill. The structure follows Davis's CSparse.
+* **Product-form (eta) updates** between refactorisations, which happen every
+  50 pivots. FTRAN applies the etas after the LU solves; BTRAN applies them
+  before, in reverse.
+* **CSC storage of A** throughout, so pricing costs O(nnz(A)) per iteration.
+* **Python bindings** through pybind11, built by scikit-build-core. The GIL is
+  released during the solve, and the solver reports timings for pricing,
+  FTRAN/BTRAN and factorisation.
+
+**Benchmark** (`scripts/benchmark_cpp.py`). The instances are the M5 plan LP
+and two-stage extensive forms with S scenarios. Every solver reaches the same
+objective, to within 2 × 10⁻¹⁶ relative.
+
+| instance | standard form | C++ simplex | Python simplex | HiGHS dual simplex | HiGHS IPM |
+|---|---|---|---|---|---|
+| plan | 741 × 2,301 | 0.055 s · 823 it | 5.86 s · 823 it | 0.040 s | 0.041 s |
+| SP-1 | 741 × 2,418 | 0.014 s | 4.37 s | 0.025 s | 0.031 s |
+| SP-2 | 1,287 × 4,251 | 0.155 s | 39.8 s | 0.056 s | 0.068 s |
+| SP-5 | 2,925 × 9,750 | 3.3 s | – | 0.18 s | 0.22 s |
+| SP-10 | 5,655 × 18,915 | 24.8 s | – | 0.69 s | 0.66 s |
+| SP-25 | 13,845 × 46,410 | 153 s | – | 2.2 s | 2.6 s |
+| SP-50 | 27,495 × 92,235 | 564 s · 432 k it | – | 7.9 s · 41 k it | 10.2 s |
+
+The Python simplex is only run where its dense matrices fit in memory.
+
+* **Against the Python reference:** 107–256× faster with identical pivots. It
+  also handles problems the dense code cannot hold in memory.
+* **Against HiGHS:** on par for the plan LP, but 72× slower at 90 k columns.
+  The gap has two parts:
+  - **About 10× more iterations** (432 k vs 41 k). Plain Dantzig *primal*
+    pricing struggles on these degenerate extensive forms, whereas HiGHS
+    uses the *dual* simplex with dual steepest-edge pricing.
+  - **About 7× more time per iteration** (1.3 ms vs 0.19 ms). The profile
+    (`reports/benchmark/benchmark.png`) shows pricing taking 33–44 % of the
+    time and FTRAN/BTRAN about 35 %. Factorisation takes only about 5 %, so
+    the sparse LU is not the bottleneck. FTRAN/BTRAN, the ratio test and the
+    eta updates all work on dense length-m vectors.
+
+**Next improvements, in order of expected payoff:** steepest-edge or Devex
+pricing to cut iterations; hypersparse FTRAN/BTRAN and partial pricing to cut
+the cost per iteration; and a dual simplex with bounded variables, so upper
+bounds no longer become extra rows.
+
 ## Testing
 
 `tests/` checks every solver on:
@@ -330,10 +390,15 @@ subproblems per iteration are solved in parallel.
 ## Layout
 
 ```
+cpp/
+  sparse_lu.hpp  left-looking sparse LU with eta updates
+  simplex.cpp    two-phase revised simplex on CSC data
+  bindings.cpp   pybind11 module lpcore._cpp
 src/lpcore/
   problem.py     LinearProgram (general form) and the standard-form conversion
   simplex.py     two-phase revised simplex
   ipm.py         Mehrotra predictor-corrector interior point
+  cpp.py         wrapper for the C++ simplex (lpcore._cpp)
   reference.py   HiGHS reference wrapper (scipy.optimize.linprog)
   solve.py       solve(lp, method=...) entry point
   instances.py   test and benchmark problems
@@ -349,5 +414,6 @@ scripts/
   run_plan.py            end-to-end: data -> forecast -> plan -> tables and charts
   forecast_experiments.py  forecaster variants on validation / test origins
   run_stochastic.py      Phase 3: scenarios, stochastic plan, OOS evaluation, sensitivity
+  benchmark_cpp.py       Phase 4: C++ vs Python simplex vs HiGHS
 tests/
 ```

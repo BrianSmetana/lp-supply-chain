@@ -12,25 +12,30 @@ from .reference import solve_highs
 from .result import LPResult, StandardFormSolution, Status
 from .simplex import revised_simplex
 
-METHODS = ("simplex", "ipm", "highs")
+METHODS = ("simplex", "cpp", "ipm", "highs")
 MAX_DENSE_ENTRIES = 50_000_000   # ~400 MB of float64
 
 
 def solve(lp: LinearProgram, method: str = "simplex", **options) -> LPResult:
     """Solve ``lp``.
 
-    method : "simplex" (two-phase revised simplex), "ipm" (Mehrotra
-             predictor-corrector) or "highs" (reference solver).
+    method : "simplex" (dense Python revised simplex), "cpp" (sparse C++
+             revised simplex), "ipm" (Mehrotra predictor-corrector) or
+             "highs" (reference solver).
     options: passed to the underlying solver, e.g. ``pricing="bland"``.
     """
     method = method.lower()
     if method.startswith("highs"):
         return solve_highs(lp, method=method, **options)
 
-    if method not in ("simplex", "ipm", "interior-point"):
+    if method not in ("simplex", "cpp", "ipm", "interior-point"):
         raise ValueError(f"unknown method {method!r}; choose from {METHODS}")
     t0 = time.perf_counter()
     sf = lp.to_standard_form()
+    if method == "cpp":
+        from .cpp import cpp_simplex  # sparse all the way: no densifying
+        raw = cpp_simplex(sf.c, sf.A, sf.b, **options)
+        return _to_original(lp, sf, raw, method, time.perf_counter() - t0)
     A = sf.A
     if sp.issparse(A):
         # The reference solvers are dense; refuse sizes that would exhaust memory.

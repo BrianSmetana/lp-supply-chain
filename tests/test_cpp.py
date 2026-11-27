@@ -1,0 +1,125 @@
+"""Sparse C++ simplex and LU: checked against numpy, the Python simplex, and HiGHS."""
+
+import numpy as np
+import pytest
+import scipy.sparse as sp
+
+from lpcore import LinearProgram, Status, instances, solve
+from lpcore.cpp import AVAILABLE
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason="C++ extension lpcore._cpp not built")
+
+
+# ----------------------------------------------------------------- sparse LU
+
+def _random_sparse_nonsingular(m, density, seed):
+    rng = np.random.default_rng(seed)
+    B = sp.random_array((m, m), density=density, rng=rng, format="lil")
+    B.setdiag(rng.uniform(0.5, 2.0, m) * rng.choice([-1, 1], m))   # keep it well conditioned
+    perm = rng.permutation(m)                                       # ...but not diagonal in order
+    return sp.csc_array(B.tocsc()[:, perm])
+
+
+@pytest.mark.parametrize("m,density,seed", [(1, 1.0, 0), (5, 0.4, 1), (40, 0.1, 2), (300, 0.01, 3)])
+def test_lu_solves_match_numpy(m, density, seed):
+    from lpcore.cpp import lu_solve
+    B = _random_sparse_nonsingular(m, density, seed)
+    rhs = np.random.default_rng(seed).normal(size=m)
+    x, y, nnz = lu_solve(B, rhs)
+    dense = B.toarray()
+    assert np.allclose(dense @ x, rhs, atol=1e-9)
+    assert np.allclose(dense.T @ y, rhs, atol=1e-9)
+    assert nnz >= B.nnz - m  # sanity: factors are at least as dense as B minus the unit diagonal of L
+
+
+def test_lu_detects_singular():
+    from lpcore.cpp import lu_solve
+    B = sp.csc_array(np.array([[1.0, 2.0], [2.0, 4.0]]))
+    with pytest.raises(RuntimeError, match="singular"):
+        lu_solve(B, np.ones(2))
+
+
+def test_lu_identity_has_no_fill():
+    from lpcore.cpp import lu_solve
+    m = 50
+    x, y, nnz = lu_solve(sp.identity(m, format="csc"), np.arange(m, dtype=float))
+    assert np.array_equal(x, np.arange(m)) and np.array_equal(y, np.arange(m))
+    assert nnz == 2 * m   # unit L diagonal + U diagonal
+
+
+# ------------------------------------------------------------------ simplex
+
+@pytest.mark.parametrize("name,expected", [
+    ("wyndor", 36.0), ("beale", -0.05), ("transport", 153.675),
+])
+def test_textbook(name, expected):
+    lp = getattr(instances, name)()
+    res = solve(lp, "cpp")
+    assert res.status is Status.OPTIMAL
+    assert res.objective == pytest.approx(expected, rel=1e-9, abs=1e-9)
+
+
+@pytest.mark.parametrize("n", [3, 6, 9])
+def test_klee_minty_same_pivots_as_python(n):
+    lp = instances.klee_minty(n)
+    res = solve(lp, "cpp")
+    assert res.objective == pytest.approx(5.0**n, rel=1e-10)
+    assert res.iterations == 2**n - 1 == solve(lp, "simplex").iterations
+
+
+@pytest.mark.parametrize("pricing", ["dantzig", "bland"])
+def test_bland_and_dantzig(pricing):
+    res = solve(instances.beale(), "cpp", pricing=pricing)
+    assert res.objective == pytest.approx(-0.05, abs=1e-9)
+
+
+def test_infeasible_and_unbounded():
+    assert solve(LinearProgram([1, 1], A_ub=[[1, 1], [-1, -1]], b_ub=[1, -3]), "cpp").status is Status.INFEASIBLE
+    assert solve(LinearProgram([1, 1], A_eq=[[1, 1], [2, 2]], b_eq=[1, 3]), "cpp").status is Status.INFEASIBLE
+    lp = LinearProgram([-1, -1], A_ub=[[1, -1]], b_ub=[1])
+    res = solve(lp, "cpp")
+    assert res.status is Status.UNBOUNDED
+    sf = lp.to_standard_form()
+    ray = res.raw.ray
+    assert np.allclose(sf.A @ ray, 0) and ray.min() >= 0 and sf.c @ ray < 0
+
+
+def test_redundant_rows():
+    lp = LinearProgram(c=[1, 2, 3], A_eq=[[1, 1, 1], [2, 2, 2], [1, -1, 0]], b_eq=[1, 2, 0])
+    res = solve(lp, "cpp")
+    assert res.objective == pytest.approx(1.5) and res.x == pytest.approx([0.5, 0.5, 0.0])
+
+
+@pytest.mark.parametrize("seed", range(15))
+def test_random_against_python_and_highs(seed):
+    rng = np.random.default_rng(2000 + seed)
+    n = int(rng.integers(5, 60))
+    lp = instances.random_lp(n, int(rng.integers(1, 40)), int(rng.integers(0, n // 2)),
+                             seed=seed, maximize=bool(seed % 2))
+    ref = solve(lp, "highs")
+    res = solve(lp, "cpp")
+    py = solve(lp, "simplex")
+    assert res.status is Status.OPTIMAL
+    assert res.objective == pytest.approx(ref.objective, rel=1e-8, abs=1e-8)
+    assert res.objective == pytest.approx(py.objective, rel=1e-9, abs=1e-9)
+    sf = lp.to_standard_form()
+    z, y, s = res.raw.x, res.raw.y, res.raw.s
+    assert np.abs(sf.A @ z - sf.b).max() <= 1e-7 * (1 + np.abs(sf.b).max())
+    assert z.min() >= -1e-9 and s.min() >= -1e-7
+    assert np.allclose(sf.c - sf.A.T @ y, s, atol=1e-8)
+
+
+@pytest.mark.parametrize("refactor_every", [1, 3, 1000])
+def test_refactor_frequency_does_not_change_answer(refactor_every):
+    lp = instances.random_lp(40, 30, 10, seed=7)
+    ref = solve(lp, "highs").objective
+    assert solve(lp, "cpp", refactor_every=refactor_every).objective == pytest.approx(ref, rel=1e-8)
+
+
+def test_sparse_input_and_stats():
+    lp = instances.random_lp(30, 20, 5, seed=3)
+    sparse = LinearProgram(lp.c, sp.csr_array(lp.A_ub), lp.b_ub, sp.csr_array(lp.A_eq), lp.b_eq, lp.bounds)
+    res = solve(sparse, "cpp")
+    assert res.objective == pytest.approx(solve(lp, "highs").objective, rel=1e-8)
+    stats = res.raw.stats
+    assert stats["refactorizations"] >= 1 and stats["time_total"] > 0

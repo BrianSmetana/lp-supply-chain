@@ -1,0 +1,92 @@
+// Python bindings for the sparse C++ simplex (module lpcore._cpp).
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "simplex.hpp"
+#include "sparse_lu.hpp"
+
+namespace py = pybind11;
+using lpcore::SimplexOptions;
+using lpcore::SimplexResult;
+
+namespace {
+
+template <class T>
+std::vector<T> to_vec(const py::array_t<T, py::array::c_style | py::array::forcecast>& a) {
+    return std::vector<T>(a.data(), a.data() + a.size());
+}
+
+template <class T>
+py::array_t<T> to_array(const std::vector<T>& v) {
+    return py::array_t<T>(static_cast<py::ssize_t>(v.size()), v.data());
+}
+
+py::dict simplex(int m, int n,
+                 py::array_t<int, py::array::c_style | py::array::forcecast> Ap,
+                 py::array_t<int, py::array::c_style | py::array::forcecast> Ai,
+                 py::array_t<double, py::array::c_style | py::array::forcecast> Ax,
+                 py::array_t<double, py::array::c_style | py::array::forcecast> b,
+                 py::array_t<double, py::array::c_style | py::array::forcecast> c,
+                 bool bland, double tol, double feas_tol, long long max_iter, int refactor_every,
+                 int bland_after) {
+    SimplexOptions opt;
+    opt.bland = bland;
+    opt.tol = tol;
+    opt.feas_tol = feas_tol;
+    opt.max_iter = max_iter;
+    opt.refactor_every = refactor_every;
+    opt.bland_after = bland_after;
+    auto vAp = to_vec(Ap), vAi = to_vec(Ai);
+    auto vAx = to_vec(Ax), vb = to_vec(b), vc = to_vec(c);
+    SimplexResult r;
+    {
+        py::gil_scoped_release release;  // pure C++ from here on
+        r = lpcore::solve_simplex(m, n, vAp, vAi, vAx, vb, vc, opt);
+    }
+    py::dict out;
+    out["status"] = static_cast<int>(r.status);
+    out["x"] = to_array(r.x);
+    out["y"] = to_array(r.y);
+    out["s"] = to_array(r.s);
+    out["ray"] = to_array(r.ray);
+    out["basis"] = to_array(r.basis);
+    out["iterations"] = r.iterations;
+    out["refactorizations"] = r.refactorizations;
+    out["time_factor"] = r.time_factor;
+    out["time_solve"] = r.time_solve;
+    out["time_pricing"] = r.time_pricing;
+    out["time_total"] = r.time_total;
+    out["message"] = r.message;
+    return out;
+}
+
+// Factor a square sparse matrix and solve B x = rhs and B^T y = rhs (for testing the LU).
+py::tuple lu_solve(int m,
+                   py::array_t<int, py::array::c_style | py::array::forcecast> Ap,
+                   py::array_t<int, py::array::c_style | py::array::forcecast> Ai,
+                   py::array_t<double, py::array::c_style | py::array::forcecast> Ax,
+                   py::array_t<double, py::array::c_style | py::array::forcecast> rhs) {
+    auto vAp = to_vec(Ap), vAi = to_vec(Ai);
+    auto vAx = to_vec(Ax), x = to_vec(rhs);
+    lpcore::SparseLU lu;
+    const bool ok = lu.factor(m, [&](int k) {
+        return lpcore::SparseCol{vAi.data() + vAp[k], vAx.data() + vAp[k], vAp[k + 1] - vAp[k]};
+    });
+    if (!ok) throw std::runtime_error("matrix is singular");
+    std::vector<double> y = x;
+    lu.ftran(x);
+    lu.btran(y);
+    return py::make_tuple(to_array(x), to_array(y), static_cast<py::ssize_t>(lu.nnz_lu()));
+}
+
+}  // namespace
+
+PYBIND11_MODULE(_cpp, mod) {
+    mod.doc() = "Sparse revised simplex and LU factorisation in C++";
+    mod.def("simplex", &simplex, py::arg("m"), py::arg("n"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"),
+            py::arg("b"), py::arg("c"), py::arg("bland") = false, py::arg("tol") = 1e-9,
+            py::arg("feas_tol") = 1e-7, py::arg("max_iter") = -1, py::arg("refactor_every") = 50,
+            py::arg("bland_after") = 50);
+    mod.def("lu_solve", &lu_solve, py::arg("m"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"), py::arg("rhs"));
+}

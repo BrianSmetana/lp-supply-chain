@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=69"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "lpcore"
@@ -14,8 +14,10 @@ dependencies = ["numpy>=1.26", "scipy>=1.11"]
 supplychain = ["pandas>=2.0", "scikit-learn>=1.3", "matplotlib>=3.7"]
 dev = ["pytest>=8", "highspy>=1.7", "pandas>=2.0", "scikit-learn>=1.3", "matplotlib>=3.7"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.scikit-build]
+cmake.version = ">=3.20"
+wheel.packages = ["src/lpcore", "src/supplychain"]
+build-dir = "build/{wheel_tag}"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -34,6 +34,7 @@ class StandardFormSolution:
     message: str = ""
     basis: np.ndarray | None = None
     ray: np.ndarray | None = None
+    stats: dict | None = None   # solver-specific timings and counters
 
 
 @dataclass
