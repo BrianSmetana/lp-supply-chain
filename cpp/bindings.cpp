@@ -31,9 +31,13 @@ py::dict simplex(int m, int n,
                  py::array_t<double, py::array::c_style | py::array::forcecast> Ax,
                  py::array_t<double, py::array::c_style | py::array::forcecast> b,
                  py::array_t<double, py::array::c_style | py::array::forcecast> c,
-                 const std::string& pricing, double tol, double feas_tol, long long max_iter,
-                 int refactor_every, int bland_after) {
+                 const std::string& pricing, const std::string& price, double tol, double feas_tol,
+                 long long max_iter, int refactor_every, int bland_after) {
     SimplexOptions opt;
+    if (price == "auto") opt.price_mode = lpcore::PriceMode::Auto;
+    else if (price == "column") opt.price_mode = lpcore::PriceMode::Column;
+    else if (price == "row") opt.price_mode = lpcore::PriceMode::Row;
+    else throw std::invalid_argument("price must be 'auto', 'column' or 'row'");
     if (pricing == "dantzig") opt.pricing = lpcore::Pricing::Dantzig;
     else if (pricing == "bland") opt.pricing = lpcore::Pricing::Bland;
     else if (pricing == "devex") opt.pricing = lpcore::Pricing::Devex;
@@ -59,6 +63,10 @@ py::dict simplex(int m, int n,
     out["basis"] = to_array(r.basis);
     out["iterations"] = r.iterations;
     out["refactorizations"] = r.refactorizations;
+    out["price_rowwise"] = r.price_rowwise;
+    out["price_columnwise"] = r.price_columnwise;
+    const long long prices = r.price_rowwise + r.price_columnwise;
+    out["avg_rho_density"] = prices ? r.rho_density_sum / static_cast<double>(prices) : 0.0;
     out["time_factor"] = r.time_factor;
     out["time_solve"] = r.time_solve;
     out["time_pricing"] = r.time_pricing;
@@ -91,7 +99,8 @@ py::tuple lu_solve(int m,
 PYBIND11_MODULE(_cpp, mod) {
     mod.doc() = "Sparse revised simplex and LU factorisation in C++";
     mod.def("simplex", &simplex, py::arg("m"), py::arg("n"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"),
-            py::arg("b"), py::arg("c"), py::arg("pricing") = "devex", py::arg("tol") = 1e-9,
+            py::arg("b"), py::arg("c"), py::arg("pricing") = "devex", py::arg("price") = "auto",
+            py::arg("tol") = 1e-9,
             py::arg("feas_tol") = 1e-7, py::arg("max_iter") = -1, py::arg("refactor_every") = 50,
             py::arg("bland_after") = 50);
     mod.def("lu_solve", &lu_solve, py::arg("m"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"), py::arg("rhs"));

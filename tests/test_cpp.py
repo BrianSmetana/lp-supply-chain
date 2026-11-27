@@ -132,6 +132,30 @@ def test_refactor_frequency_does_not_change_answer(refactor_every, pricing):
     assert res.objective == pytest.approx(ref, rel=1e-8)
 
 
+@pytest.mark.parametrize("seed", range(10))
+def test_row_and_column_price_agree(seed):
+    """Row-wise and column-wise PRICE form the same pivot row (up to summation order)."""
+    rng = np.random.default_rng(3000 + seed)
+    n = int(rng.integers(10, 60))
+    lp = instances.random_lp(n, int(rng.integers(5, 40)), int(rng.integers(0, n // 2)), seed=seed)
+    ref = solve(lp, "highs").objective
+    by_row = solve(lp, "cpp", pricing="devex", price="row")
+    by_col = solve(lp, "cpp", pricing="devex", price="column")
+    assert by_row.objective == pytest.approx(ref, rel=1e-9, abs=1e-9)
+    assert by_col.objective == pytest.approx(ref, rel=1e-9, abs=1e-9)
+    assert abs(by_row.iterations - by_col.iterations) <= max(2, by_col.iterations // 20)
+    assert by_row.raw.stats["price_columnwise"] == 0 and by_col.raw.stats["price_rowwise"] == 0
+
+
+def test_price_stats_and_validation():
+    lp = instances.random_lp(40, 30, 10, seed=1)
+    st = solve(lp, "cpp").raw.stats
+    assert st["price_rowwise"] + st["price_columnwise"] > 0
+    assert 0.0 < st["avg_rho_density"] <= 1.0
+    with pytest.raises(ValueError):
+        solve(lp, "cpp", price="diagonal")
+
+
 def test_devex_on_planning_lp_matches_highs():
     from supplychain import STORES, build_planning_data
     from supplychain.stochastic import build_two_stage
@@ -146,6 +170,8 @@ def test_devex_on_planning_lp_matches_highs():
     assert dantzig.objective == pytest.approx(ref, rel=1e-9)
     assert devex.objective == pytest.approx(ref, rel=1e-9)
     assert devex.iterations < dantzig.iterations
+    for price in ("row", "column"):
+        assert solve(lp, "cpp", price=price).objective == pytest.approx(ref, rel=1e-9)
 
 
 def test_sparse_input_and_stats():

@@ -71,6 +71,7 @@ def main() -> None:
         nnz = sf.A.nnz if hasattr(sf.A, "nnz") else int(np.count_nonzero(sf.A))
         print(f"\n{name}: {lp.n_vars:,} variables; standard form {m:,} x {N:,}, {nnz:,} nonzeros")
         methods = {"cpp-devex": ("cpp", {"pricing": "devex"}),
+                   "cpp-devex-colprice": ("cpp", {"pricing": "devex", "price": "column"}),
                    "cpp-dantzig": ("cpp", {"pricing": "dantzig"}),
                    "highs-ds": ("highs-ds", {}), "highs-ipm": ("highs-ipm", {})}
         if m * N <= DENSE_LIMIT:

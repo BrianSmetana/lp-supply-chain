@@ -347,6 +347,13 @@ structures are rebuilt for sparsity, with no numerical libraries:
   costs are recomputed exactly after every refactorisation and before
   optimality is declared, which guards against drift. The weights reset when
   they grow past 10⁶.
+* **Row-wise PRICE.** The pivot row ρᵀA (ρ = e_rᵀB⁻¹) is accumulated from a
+  CSR copy of A over the nonzeros of ρ, instead of one dot product per
+  column. Each iteration picks whichever method touches fewer matrix entries:
+  the lengths of the rows where ρ is nonzero, against nnz(A) plus one visit
+  per column. On these models ρ averages 24–28 % nonzero, because the
+  first-stage variables link every scenario block, so row-wise wins on every
+  iteration but the saving is moderate.
 * **Python bindings** through pybind11, built by scikit-build-core. The GIL is
   released during the solve, and the solver reports timings for pricing,
   FTRAN/BTRAN and factorisation, with no time counted twice.
@@ -355,48 +362,50 @@ structures are rebuilt for sparsity, with no numerical libraries:
 and two-stage extensive forms with S scenarios. Every solver reaches the same
 objective, to within 2 × 10⁻¹⁶ relative.
 
-| instance | standard form | C++ Devex | C++ Dantzig | Python simplex | HiGHS dual simplex | HiGHS IPM |
-|---|---|---|---|---|---|---|
-| plan | 741 × 2,301 | 0.045 s | 0.045 s · 823 it | 5.28 s · 823 it | 0.047 s | 0.043 s |
-| SP-1 | 741 × 2,418 | 0.016 s | 0.015 s | 4.31 s | 0.024 s | 0.030 s |
-| SP-2 | 1,287 × 4,251 | 0.10 s | 0.16 s | 34.5 s | 0.058 s | 0.070 s |
-| SP-5 | 2,925 × 9,750 | 0.82 s | 3.6 s | – | 0.18 s | 0.21 s |
-| SP-10 | 5,655 × 18,915 | 3.9 s · 14.6 k it | 26.9 s · 86.6 k it | – | 0.68 s · 14.6 k it | 0.66 s |
-| SP-25 | 13,845 × 46,410 | 24.0 s | 167 s | – | 2.2 s | 2.7 s |
-| SP-50 | 27,495 × 92,235 | **79 s · 67 k it** | 617 s · 432 k it | – | 7.8 s · 41 k it | 9.8 s |
+The "Devex, col" column is Devex with column-wise PRICE.
+
+| instance | standard form | **C++ Devex** | Devex, col | C++ Dantzig | Python simplex | HiGHS dual simplex | HiGHS IPM |
+|---|---|---|---|---|---|---|---|
+| plan | 741 × 2,301 | 0.041 s | 0.042 s | 0.045 s · 823 it | 5.28 s · 823 it | 0.047 s | 0.043 s |
+| SP-1 | 741 × 2,418 | 0.013 s | 0.016 s | 0.015 s | 4.31 s | 0.024 s | 0.030 s |
+| SP-2 | 1,287 × 4,251 | 0.088 s | 0.11 s | 0.16 s | 34.5 s | 0.058 s | 0.070 s |
+| SP-5 | 2,925 × 9,750 | 0.79 s | 0.89 s | 3.6 s | – | 0.18 s | 0.21 s |
+| SP-10 | 5,655 × 18,915 | 3.5 s · 14.6 k it | 4.3 s | 26.9 s · 86.6 k it | – | 0.68 s · 14.6 k it | 0.66 s |
+| SP-25 | 13,845 × 46,410 | 20.1 s | 24.2 s | 167 s | – | 2.2 s | 2.7 s |
+| SP-50 | 27,495 × 92,235 | **64.5 s · 67 k it** | 80.3 s | 617 s · 432 k it | – | 7.8 s · 41 k it | 9.8 s |
 
 The Python simplex is only run where its dense matrices fit in memory.
 
 * **Against the Python reference:** in Dantzig mode, with identical pivots,
   117–287× faster. With Devex, up to 338× faster (SP-2). It also handles
   problems the dense code cannot hold in memory.
-* **Devex against Dantzig:** 6.4× fewer iterations and 7.8× faster at 90 k
+* **Devex against Dantzig:** 6.4× fewer iterations and 9.6× faster at 90 k
   columns. On SP-10 it needs the same number of iterations as HiGHS (14.6 k).
   On Klee-Minty it needs 5,121 pivots at n = 20, against Dantzig's
   1,048,575.
-* **Against HiGHS:** the gap at 90 k columns shrank from 80× to **10×**. What
-  remains is 1.6× more iterations, from primal Devex against HiGHS's dual
-  simplex with dual steepest edge, and 6× more time per iteration (1.2 ms
-  vs 0.19 ms). The profile (`reports/benchmark/benchmark.png`) breaks the
-  time down as follows:
+* **Row-wise against column-wise PRICE:** 16–20 % faster on the larger
+  models, with identical pivots.
+* **Against HiGHS:** the gap at 90 k columns shrank from 80× (Dantzig) to
+  10× (Devex) to **8.3×** (Devex with row-wise PRICE). What remains is 1.6×
+  more iterations, from primal Devex against HiGHS's dual simplex with dual
+  steepest edge, and 5× more time per iteration (0.96 ms vs 0.19 ms). The
+  profile (`reports/benchmark/benchmark.png`) at SP-50:
 
   | part | share |
   |---|---|
-  | pricing, including the pivot row | 52–58 % |
-  | FTRAN/BTRAN | 25–30 % |
-  | ratio test and updates | 13–17 % |
-  | factorisation | 4 % |
-
-  The pivot row is formed column by column, ρᵀa_j for every nonbasic j.
+  | pricing, including the pivot row | 40 % |
+  | FTRAN/BTRAN | 37 % |
+  | ratio test and updates | 18 % |
+  | factorisation | 5 % |
 
 **Next improvements, in order of expected payoff:**
 
-1. **Row-wise PRICE.** Form ρᵀA from a CSR copy of A, touching only the rows
-   where ρ is nonzero. ρ is usually very sparse, so this cuts the biggest
-   cost.
-2. **Hypersparse FTRAN/BTRAN** that skip zero entries.
+1. **Hypersparse FTRAN/BTRAN** that skip zero entries, now about as large a
+   cost as pricing.
+2. **Sparse ratio test and updates,** iterating over the nonzeros of the
+   FTRAN result instead of all m rows.
 3. **A dual simplex with bounded variables,** so upper bounds no longer
-   become extra rows.
+   become extra rows. This would also close the iteration gap.
 
 ## Testing
 

@@ -24,8 +24,18 @@ enum class Status : int { Optimal = 0, Infeasible = 1, Unbounded = 2, IterationL
 //          recomputed, so the weights come at little extra cost.
 enum class Pricing : int { Dantzig = 0, Bland = 1, Devex = 2 };
 
+// How Devex forms the pivot row alpha_r = rho' A, with rho = e_r' B^-1:
+// Column: one dot product rho'a_j per nonbasic column (cost ~ nnz(A)).
+// Row:    accumulate rho_i * A(i, :) over the nonzeros of rho from a CSR copy
+//         of A (cost ~ nnz of the rows rho touches).
+// Auto:   whichever touches fewer entries this iteration: row-wise costs the
+//         lengths of the rows where rho is nonzero, column-wise nnz(A) plus
+//         one visit per column.
+enum class PriceMode : int { Auto = 0, Column = 1, Row = 2 };
+
 struct SimplexOptions {
     Pricing pricing = Pricing::Dantzig;   // all modes fall back to Bland after `bland_after` degenerate pivots
+    PriceMode price_mode = PriceMode::Auto;
     double tol = 1e-9;           // pricing / pivot tolerance
     double feas_tol = 1e-7;      // phase-1 infeasibility tolerance (relative to max |b|)
     long long max_iter = -1;     // -1: max(10000, 50 (m + n))
@@ -39,6 +49,8 @@ struct SimplexResult {
     std::vector<int> basis;
     long long iterations = 0;
     int refactorizations = 0;
+    long long price_rowwise = 0, price_columnwise = 0;   // how each pivot row was formed
+    double rho_density_sum = 0;                          // sum of nnz(rho) / m over pivot rows
     double time_factor = 0, time_solve = 0, time_pricing = 0, time_total = 0;
     std::string message;
 };

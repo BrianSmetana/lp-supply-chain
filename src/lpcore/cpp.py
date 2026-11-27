@@ -56,6 +56,7 @@ def cpp_simplex(
     b,
     *,
     pricing: str = "devex",
+    price: str = "auto",
     tol: float = 1e-9,
     feas_tol: float = 1e-7,
     max_iter: int | None = None,
@@ -67,20 +68,27 @@ def cpp_simplex(
     pricing: "devex" (default; Devex reference weights with reduced costs
     updated from the pivot row), "dantzig" (fresh duals every iteration,
     identical pivots to the Python reference) or "bland".
+    price: how Devex forms the pivot row: "row" (row-wise from a CSR copy of
+    A, touching only rows where e_r'B^-1 is nonzero), "column" (one dot
+    product per column) or "auto" (per iteration, whichever touches fewer
+    matrix entries).
     """
     _require()
     if pricing not in ("dantzig", "bland", "devex"):
         raise ValueError("pricing must be 'dantzig', 'bland' or 'devex'")
+    if price not in ("auto", "column", "row"):
+        raise ValueError("price must be 'auto', 'column' or 'row'")
     A = _csc(A)
     m, n = A.shape
     out = _cpp.simplex(
         m, n, A.indptr.astype(np.int32), A.indices.astype(np.int32), A.data,
         np.asarray(b, dtype=float), np.asarray(c, dtype=float),
-        pricing=pricing, tol=tol, feas_tol=feas_tol,
+        pricing=pricing, price=price, tol=tol, feas_tol=feas_tol,
         max_iter=-1 if max_iter is None else int(max_iter),
         refactor_every=refactor_every, bland_after=bland_after,
     )
-    stats = {k: out[k] for k in ("refactorizations", "time_factor", "time_solve", "time_pricing", "time_total")}
+    stats = {k: out[k] for k in ("refactorizations", "time_factor", "time_solve", "time_pricing", "time_total",
+                                 "price_rowwise", "price_columnwise", "avg_rho_density")}
     return StandardFormSolution(
         _STATUS[out["status"]],
         x=out["x"],

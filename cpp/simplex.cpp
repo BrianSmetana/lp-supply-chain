@@ -36,7 +36,22 @@ public:
     Engine(int m, int n, std::vector<int> Ap, std::vector<int> Ai, std::vector<double> Ax,
            std::vector<double> b, const SimplexOptions& opt, SimplexResult& res)
         : m_(m), n_(n), Ap_(std::move(Ap)), Ai_(std::move(Ai)), Ax_(std::move(Ax)), b_(std::move(b)),
-          opt_(opt), res_(res) {}
+          opt_(opt), res_(res), art_of_row_(m, -1) {
+        // Row-wise copy of A (CSR) for row-wise PRICE, built by counting sort.
+        Rp_.assign(m_ + 1, 0);
+        for (int i : Ai_) Rp_[i + 1]++;
+        for (int i = 0; i < m_; ++i) Rp_[i + 1] += Rp_[i];
+        Rj_.resize(Ai_.size());
+        Rx_.resize(Ai_.size());
+        std::vector<int> next(Rp_.begin(), Rp_.end() - 1);
+        for (int j = 0; j < n_; ++j) {
+            for (int p = Ap_[j]; p < Ap_[j + 1]; ++p) {
+                const int q = next[Ai_[p]]++;
+                Rj_[q] = j;
+                Rx_[q] = Ax_[p];
+            }
+        }
+    }
 
     // Columns 0..n-1 are A; columns n.. are artificial unit columns.
     SparseCol col(int j) const {
@@ -46,7 +61,10 @@ public:
 
     int n_total() const { return n_ + static_cast<int>(art_row_.size()); }
 
-    void add_artificial(int row) { art_row_.push_back(row); }
+    void add_artificial(int row) {
+        art_of_row_[row] = static_cast<int>(art_row_.size());
+        art_row_.push_back(row);
+    }
 
     void set_basis(std::vector<int> basis) {
         basis_ = std::move(basis);
@@ -230,13 +248,54 @@ public:
         const double ratio = dj_[q] / arq;
         const double wq = weight_[q];
         const int N = n_total();
-        for (int j = 0; j < N; ++j) {
-            if (!allowed[j] || pos_[j] >= 0 || j == q) continue;
-            const double arj = dot_col(j, rho);
-            if (arj == 0.0) continue;
+        auto update = [&](int j, double arj) {
+            if (!allowed[j] || pos_[j] >= 0 || j == q || arj == 0.0) return;
             dj_[j] -= ratio * arj;
             const double t = arj / arq;
             weight_[j] = std::max(weight_[j], t * t * wq);
+        };
+
+        rho_nz_.clear();
+        long long row_work = 0;   // entries row-wise PRICE would touch
+        for (int i = 0; i < m_; ++i) {
+            if (rho[i] != 0.0) {
+                rho_nz_.push_back(i);
+                row_work += Rp_[i + 1] - Rp_[i] + 1;
+            }
+        }
+        res_.rho_density_sum += static_cast<double>(rho_nz_.size()) / m_;
+        const long long col_work = static_cast<long long>(Ai_.size()) + N;   // every column is visited
+        const bool rowwise = opt_.price_mode == PriceMode::Row ||
+                             (opt_.price_mode == PriceMode::Auto && row_work < col_work);
+        if (rowwise) {
+            // alpha_r = sum over nonzero rho_i of rho_i * A(i, :), accumulated sparsely.
+            res_.price_rowwise++;
+            if (static_cast<int>(row_mark_.size()) < N) {
+                row_mark_.assign(N, 0);
+                row_val_.assign(N, 0.0);
+            }
+            ++row_stamp_;
+            touched_.clear();
+            auto add = [&](int j, double v) {
+                if (row_mark_[j] != row_stamp_) {
+                    row_mark_[j] = row_stamp_;
+                    row_val_[j] = 0.0;
+                    touched_.push_back(j);
+                }
+                row_val_[j] += v;
+            };
+            for (int i : rho_nz_) {
+                const double ri = rho[i];
+                for (int p = Rp_[i]; p < Rp_[i + 1]; ++p) add(Rj_[p], ri * Rx_[p]);
+                if (art_of_row_[i] >= 0) add(n_ + art_of_row_[i], ri);
+            }
+            for (int j : touched_) update(j, row_val_[j]);
+        } else {
+            res_.price_columnwise++;
+            for (int j = 0; j < N; ++j) {
+                if (!allowed[j] || pos_[j] >= 0 || j == q) continue;
+                update(j, dot_col(j, rho));
+            }
         }
         const int leaving = basis_[r];
         dj_[leaving] = allowed[leaving] ? -ratio : 0.0;
@@ -284,8 +343,14 @@ private:
     SimplexResult& res_;
     std::vector<int> art_row_;
     double one_ = 1.0;
+    std::vector<int> art_of_row_;                 // row -> artificial index, or -1
+    std::vector<int> Rp_, Rj_;                    // CSR copy of A
+    std::vector<double> Rx_;
     std::vector<int> basis_, pos_;
     std::vector<double> xB_, dj_, weight_;
+    std::vector<int> rho_nz_, touched_, row_mark_;
+    std::vector<double> row_val_;
+    int row_stamp_ = 0;
     SparseLU lu_;
 };
 
