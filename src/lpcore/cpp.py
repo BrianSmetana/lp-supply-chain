@@ -55,23 +55,28 @@ def cpp_simplex(
     A,
     b,
     *,
-    pricing: str = "dantzig",
+    pricing: str = "devex",
     tol: float = 1e-9,
     feas_tol: float = 1e-7,
     max_iter: int | None = None,
     refactor_every: int = 50,
     bland_after: int = 50,
 ) -> StandardFormSolution:
-    """Solve min c'x s.t. Ax = b, x >= 0 with the C++ sparse revised simplex."""
+    """Solve min c'x s.t. Ax = b, x >= 0 with the C++ sparse revised simplex.
+
+    pricing: "devex" (default; Devex reference weights with reduced costs
+    updated from the pivot row), "dantzig" (fresh duals every iteration,
+    identical pivots to the Python reference) or "bland".
+    """
     _require()
-    if pricing not in ("dantzig", "bland"):
-        raise ValueError("pricing must be 'dantzig' or 'bland'")
+    if pricing not in ("dantzig", "bland", "devex"):
+        raise ValueError("pricing must be 'dantzig', 'bland' or 'devex'")
     A = _csc(A)
     m, n = A.shape
     out = _cpp.simplex(
         m, n, A.indptr.astype(np.int32), A.indices.astype(np.int32), A.data,
         np.asarray(b, dtype=float), np.asarray(c, dtype=float),
-        bland=pricing == "bland", tol=tol, feas_tol=feas_tol,
+        pricing=pricing, tol=tol, feas_tol=feas_tol,
         max_iter=-1 if max_iter is None else int(max_iter),
         refactor_every=refactor_every, bland_after=bland_after,
     )

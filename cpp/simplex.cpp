@@ -16,6 +16,21 @@ double seconds_since(Clock::time_point t0) {
     return std::chrono::duration<double>(Clock::now() - t0).count();
 }
 
+// Adds the scope's duration to time_pricing, excluding FTRAN/BTRAN time spent
+// inside it (already counted in time_solve), so the categories don't overlap.
+class PricingTimer {
+public:
+    explicit PricingTimer(SimplexResult& res) : res_(res), t0_(Clock::now()), solve0_(res.time_solve) {}
+    ~PricingTimer() { res_.time_pricing += seconds_since(t0_) - (res_.time_solve - solve0_); }
+    PricingTimer(const PricingTimer&) = delete;
+    PricingTimer& operator=(const PricingTimer&) = delete;
+
+private:
+    SimplexResult& res_;
+    Clock::time_point t0_;
+    double solve0_;
+};
+
 class Engine {
 public:
     Engine(int m, int n, std::vector<int> Ap, std::vector<int> Ai, std::vector<double> Ax,
@@ -117,25 +132,33 @@ public:
         double cmax = 0.0;
         for (double v : cost) cmax = std::max(cmax, std::fabs(v));
         const double opt_tol = opt_.tol * (1.0 + cmax);
+        const bool devex = opt_.pricing == Pricing::Devex;
+        const int N = n_total();
         int streak = 0;
-        std::vector<double> d(m_);
+        std::vector<double> d(m_), rho(m_);
+        // Devex keeps reduced costs up to date from the pivot row; refresh them
+        // from scratch at the start, after every refactorisation, and before
+        // declaring optimality.
+        bool fresh = false;
+        if (devex) {
+            const PricingTimer timer(res_);
+            recompute_reduced_costs(cost, allowed);
+            fresh = true;
+            weight_.assign(N, 1.0);
+        }
         while (true) {
-            const std::vector<double> y = duals(cost);
-
-            auto t0 = Clock::now();
-            const bool bland = opt_.bland || streak >= opt_.bland_after;
-            int q = -1;
-            double best = -opt_tol;
-            const int N = n_total();
-            for (int j = 0; j < N; ++j) {
-                if (!allowed[j] || pos_[j] >= 0) continue;
-                const double dj = cost[j] - dot_col(j, y);
-                if (dj < -opt_tol) {
-                    if (bland) { q = j; break; }
-                    if (dj < best) { best = dj; q = j; }
+            int q;
+            const bool bland = opt_.pricing == Pricing::Bland || streak >= opt_.bland_after;
+            {
+                const PricingTimer timer(res_);
+                if (!devex) recompute_reduced_costs(cost, allowed);
+                q = select_entering(allowed, opt_tol, bland, devex);
+                if (q < 0 && devex && !fresh) {      // confirm optimality with exact reduced costs
+                    recompute_reduced_costs(cost, allowed);
+                    fresh = true;
+                    q = select_entering(allowed, opt_tol, bland, devex);
                 }
             }
-            res_.time_pricing += seconds_since(t0);
             if (q < 0) return Status::Optimal;
             if (budget <= 0) return Status::IterationLimit;
 
@@ -157,10 +180,69 @@ public:
                 if (bland ? basis_[i] < basis_[r] : d[i] > d[r]) r = i;
             }
             streak = (xB_[r] / d[r] <= opt_.tol) ? streak + 1 : 0;
+            if (devex) update_devex(r, q, d, rho, allowed);
             if (!pivot(r, q, d)) return Status::NumericalError;
             res_.iterations++;
             budget--;
+            fresh = false;
+            if (devex && lu_.n_etas() == 0) {        // pivot() just refactorised
+                const PricingTimer timer(res_);
+                recompute_reduced_costs(cost, allowed);
+                fresh = true;
+            }
         }
+    }
+
+    // d_j = cost_j - y'a_j for nonbasic allowed j (0 for basic columns).
+    void recompute_reduced_costs(const std::vector<double>& cost, const std::vector<char>& allowed) {
+        const std::vector<double> y = duals(cost);
+        const int N = n_total();
+        dj_.assign(N, 0.0);
+        for (int j = 0; j < N; ++j)
+            if (allowed[j] && pos_[j] < 0) dj_[j] = cost[j] - dot_col(j, y);
+    }
+
+    int select_entering(const std::vector<char>& allowed, double opt_tol, bool bland, bool devex) const {
+        const int N = n_total();
+        int q = -1;
+        double best = 0.0;
+        for (int j = 0; j < N; ++j) {
+            if (!allowed[j] || pos_[j] >= 0) continue;
+            const double dj = dj_[j];
+            if (dj >= -opt_tol) continue;
+            if (bland) return j;
+            const double score = devex ? dj * dj / weight_[j] : -dj;
+            if (score > best) { best = score; q = j; }
+        }
+        return q;
+    }
+
+    // Before the pivot (q enters at basis position r; alpha = B^-1 a_q):
+    // compute the pivot row alpha_r = (e_r' B^-1) A, update the reduced costs
+    // and the Devex reference weights.
+    void update_devex(int r, int q, const std::vector<double>& alpha, std::vector<double>& rho,
+                      const std::vector<char>& allowed) {
+        const PricingTimer timer(res_);
+        std::fill(rho.begin(), rho.end(), 0.0);
+        rho[r] = 1.0;
+        timed_btran(rho);
+        const double arq = alpha[r];
+        const double ratio = dj_[q] / arq;
+        const double wq = weight_[q];
+        const int N = n_total();
+        for (int j = 0; j < N; ++j) {
+            if (!allowed[j] || pos_[j] >= 0 || j == q) continue;
+            const double arj = dot_col(j, rho);
+            if (arj == 0.0) continue;
+            dj_[j] -= ratio * arj;
+            const double t = arj / arq;
+            weight_[j] = std::max(weight_[j], t * t * wq);
+        }
+        const int leaving = basis_[r];
+        dj_[leaving] = allowed[leaving] ? -ratio : 0.0;
+        weight_[leaving] = std::max(wq / (arq * arq), 1.0);
+        dj_[q] = 0.0;
+        if (weight_[leaving] > 1e6) std::fill(weight_.begin(), weight_.end(), 1.0);  // reset the framework
     }
 
     // Pivot zero-level artificials out of the basis where a structural column allows it.
@@ -203,7 +285,7 @@ private:
     std::vector<int> art_row_;
     double one_ = 1.0;
     std::vector<int> basis_, pos_;
-    std::vector<double> xB_;
+    std::vector<double> xB_, dj_, weight_;
     SparseLU lu_;
 };
 

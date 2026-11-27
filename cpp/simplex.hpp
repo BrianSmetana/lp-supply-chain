@@ -16,8 +16,16 @@ namespace lpcore {
 
 enum class Status : int { Optimal = 0, Infeasible = 1, Unbounded = 2, IterationLimit = 3, NumericalError = 4 };
 
+// Dantzig: most negative reduced cost, recomputed from fresh duals every
+//          iteration (identical pivots to the Python reference).
+// Bland:   first improving column (anti-cycling).
+// Devex:   max d_j^2 / w_j with Devex reference weights (Forrest & Goldfarb,
+//          1992). Reduced costs are updated from the pivot row instead of
+//          recomputed, so the weights come at little extra cost.
+enum class Pricing : int { Dantzig = 0, Bland = 1, Devex = 2 };
+
 struct SimplexOptions {
-    bool bland = false;          // Bland's rule throughout (else Dantzig with Bland fallback)
+    Pricing pricing = Pricing::Dantzig;   // all modes fall back to Bland after `bland_after` degenerate pivots
     double tol = 1e-9;           // pricing / pivot tolerance
     double feas_tol = 1e-7;      // phase-1 infeasibility tolerance (relative to max |b|)
     long long max_iter = -1;     // -1: max(10000, 50 (m + n))

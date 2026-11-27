@@ -323,11 +323,11 @@ subproblems per iteration are solved in parallel.
 
 ## Phase 4: sparse C++ simplex (`cpp/`, `method="cpp"`)
 
-Same algorithm and pivoting rules as the Python reference: crash basis,
-two phases, Dantzig pricing with a Bland fallback, and largest-pivot
-tie-breaking. On Klee-Minty and the plan LP it takes *exactly* the same
-pivots. The data structures are rebuilt for sparsity, with no numerical
-libraries:
+With `pricing="dantzig"` it follows the same rules as the Python reference:
+crash basis, two phases, Dantzig pricing with a Bland fallback, and
+largest-pivot tie-breaking. On Klee-Minty and the plan LP it takes *exactly*
+the same pivots. The default is `pricing="devex"`, described below. The data
+structures are rebuilt for sparsity, with no numerical libraries:
 
 * **Sparse LU of the basis**, written from scratch (`sparse_lu.hpp`). It is
   left-looking (Gilbert–Peierls) with a depth-first search for the nonzero
@@ -338,43 +338,65 @@ libraries:
   50 pivots. FTRAN applies the etas after the LU solves; BTRAN applies them
   before, in reverse.
 * **CSC storage of A** throughout, so pricing costs O(nnz(A)) per iteration.
+* **Devex pricing** (Forrest & Goldfarb, 1992). The entering column
+  maximises d_j² / w_j, where the reference weights w_j approximate
+  steepest-edge norms. Each iteration computes the pivot row
+  α_r = (e_rᵀB⁻¹)A once and uses it twice: to update the weights, and to
+  *update* the reduced costs, d_j ← d_j − (d_q/α_rq)·α_rj, instead of
+  recomputing duals. The weights therefore come almost for free. Reduced
+  costs are recomputed exactly after every refactorisation and before
+  optimality is declared, which guards against drift. The weights reset when
+  they grow past 10⁶.
 * **Python bindings** through pybind11, built by scikit-build-core. The GIL is
   released during the solve, and the solver reports timings for pricing,
-  FTRAN/BTRAN and factorisation.
+  FTRAN/BTRAN and factorisation, with no time counted twice.
 
 **Benchmark** (`scripts/benchmark_cpp.py`). The instances are the M5 plan LP
 and two-stage extensive forms with S scenarios. Every solver reaches the same
 objective, to within 2 × 10⁻¹⁶ relative.
 
-| instance | standard form | C++ simplex | Python simplex | HiGHS dual simplex | HiGHS IPM |
-|---|---|---|---|---|---|
-| plan | 741 × 2,301 | 0.055 s · 823 it | 5.86 s · 823 it | 0.040 s | 0.041 s |
-| SP-1 | 741 × 2,418 | 0.014 s | 4.37 s | 0.025 s | 0.031 s |
-| SP-2 | 1,287 × 4,251 | 0.155 s | 39.8 s | 0.056 s | 0.068 s |
-| SP-5 | 2,925 × 9,750 | 3.3 s | – | 0.18 s | 0.22 s |
-| SP-10 | 5,655 × 18,915 | 24.8 s | – | 0.69 s | 0.66 s |
-| SP-25 | 13,845 × 46,410 | 153 s | – | 2.2 s | 2.6 s |
-| SP-50 | 27,495 × 92,235 | 564 s · 432 k it | – | 7.9 s · 41 k it | 10.2 s |
+| instance | standard form | C++ Devex | C++ Dantzig | Python simplex | HiGHS dual simplex | HiGHS IPM |
+|---|---|---|---|---|---|---|
+| plan | 741 × 2,301 | 0.045 s | 0.045 s · 823 it | 5.28 s · 823 it | 0.047 s | 0.043 s |
+| SP-1 | 741 × 2,418 | 0.016 s | 0.015 s | 4.31 s | 0.024 s | 0.030 s |
+| SP-2 | 1,287 × 4,251 | 0.10 s | 0.16 s | 34.5 s | 0.058 s | 0.070 s |
+| SP-5 | 2,925 × 9,750 | 0.82 s | 3.6 s | – | 0.18 s | 0.21 s |
+| SP-10 | 5,655 × 18,915 | 3.9 s · 14.6 k it | 26.9 s · 86.6 k it | – | 0.68 s · 14.6 k it | 0.66 s |
+| SP-25 | 13,845 × 46,410 | 24.0 s | 167 s | – | 2.2 s | 2.7 s |
+| SP-50 | 27,495 × 92,235 | **79 s · 67 k it** | 617 s · 432 k it | – | 7.8 s · 41 k it | 9.8 s |
 
 The Python simplex is only run where its dense matrices fit in memory.
 
-* **Against the Python reference:** 107–256× faster with identical pivots. It
-  also handles problems the dense code cannot hold in memory.
-* **Against HiGHS:** on par for the plan LP, but 72× slower at 90 k columns.
-  The gap has two parts:
-  - **About 10× more iterations** (432 k vs 41 k). Plain Dantzig *primal*
-    pricing struggles on these degenerate extensive forms, whereas HiGHS
-    uses the *dual* simplex with dual steepest-edge pricing.
-  - **About 7× more time per iteration** (1.3 ms vs 0.19 ms). The profile
-    (`reports/benchmark/benchmark.png`) shows pricing taking 33–44 % of the
-    time and FTRAN/BTRAN about 35 %. Factorisation takes only about 5 %, so
-    the sparse LU is not the bottleneck. FTRAN/BTRAN, the ratio test and the
-    eta updates all work on dense length-m vectors.
+* **Against the Python reference:** 117–340× faster with identical pivots
+  (Dantzig mode). It also handles problems the dense code cannot hold in
+  memory.
+* **Devex against Dantzig:** 6.4× fewer iterations and 7.8× faster at 90 k
+  columns. On SP-10 it needs the same number of iterations as HiGHS (14.6 k).
+  On Klee-Minty it needs 5,121 pivots at n = 20, against Dantzig's
+  1,048,575.
+* **Against HiGHS:** the gap at 90 k columns shrank from 80× to **10×**. What
+  remains is 1.6× more iterations, from primal Devex against HiGHS's dual
+  simplex with dual steepest edge, and 6× more time per iteration (1.2 ms
+  vs 0.19 ms). The profile (`reports/benchmark/benchmark.png`) breaks the
+  time down as follows:
 
-**Next improvements, in order of expected payoff:** steepest-edge or Devex
-pricing to cut iterations; hypersparse FTRAN/BTRAN and partial pricing to cut
-the cost per iteration; and a dual simplex with bounded variables, so upper
-bounds no longer become extra rows.
+  | part | share |
+  |---|---|
+  | pricing, including the pivot row | 52–58 % |
+  | FTRAN/BTRAN | 25–30 % |
+  | ratio test and updates | 13–17 % |
+  | factorisation | 4 % |
+
+  The pivot row is formed column by column, ρᵀa_j for every nonbasic j.
+
+**Next improvements, in order of expected payoff:**
+
+1. **Row-wise PRICE.** Form ρᵀA from a CSR copy of A, touching only the rows
+   where ρ is nonzero. ρ is usually very sparse, so this cuts the biggest
+   cost.
+2. **Hypersparse FTRAN/BTRAN** that skip zero entries.
+3. **A dual simplex with bounded variables,** so upper bounds no longer
+   become extra rows.
 
 ## Testing
 

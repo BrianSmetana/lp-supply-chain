@@ -62,15 +62,28 @@ def test_textbook(name, expected):
 @pytest.mark.parametrize("n", [3, 6, 9])
 def test_klee_minty_same_pivots_as_python(n):
     lp = instances.klee_minty(n)
-    res = solve(lp, "cpp")
+    res = solve(lp, "cpp", pricing="dantzig")
     assert res.objective == pytest.approx(5.0**n, rel=1e-10)
     assert res.iterations == 2**n - 1 == solve(lp, "simplex").iterations
 
 
-@pytest.mark.parametrize("pricing", ["dantzig", "bland"])
-def test_bland_and_dantzig(pricing):
+@pytest.mark.parametrize("n", [6, 9, 12])
+def test_devex_escapes_klee_minty(n):
+    """Normalised pricing is not fooled by the cube's scaling: far fewer than 2^n - 1 pivots."""
+    res = solve(instances.klee_minty(n), "cpp", pricing="devex")
+    assert res.objective == pytest.approx(5.0**n, rel=1e-10)
+    assert res.iterations < 2**n - 1
+
+
+@pytest.mark.parametrize("pricing", ["dantzig", "bland", "devex"])
+def test_pricing_rules_on_degenerate_problem(pricing):
     res = solve(instances.beale(), "cpp", pricing=pricing)
     assert res.objective == pytest.approx(-0.05, abs=1e-9)
+
+
+def test_unknown_pricing_rejected():
+    with pytest.raises(ValueError):
+        solve(instances.wyndor(), "cpp", pricing="steepest")
 
 
 def test_infeasible_and_unbounded():
@@ -90,14 +103,15 @@ def test_redundant_rows():
     assert res.objective == pytest.approx(1.5) and res.x == pytest.approx([0.5, 0.5, 0.0])
 
 
+@pytest.mark.parametrize("pricing", ["dantzig", "devex"])
 @pytest.mark.parametrize("seed", range(15))
-def test_random_against_python_and_highs(seed):
+def test_random_against_python_and_highs(seed, pricing):
     rng = np.random.default_rng(2000 + seed)
     n = int(rng.integers(5, 60))
     lp = instances.random_lp(n, int(rng.integers(1, 40)), int(rng.integers(0, n // 2)),
                              seed=seed, maximize=bool(seed % 2))
     ref = solve(lp, "highs")
-    res = solve(lp, "cpp")
+    res = solve(lp, "cpp", pricing=pricing)
     py = solve(lp, "simplex")
     assert res.status is Status.OPTIMAL
     assert res.objective == pytest.approx(ref.objective, rel=1e-8, abs=1e-8)
@@ -109,11 +123,29 @@ def test_random_against_python_and_highs(seed):
     assert np.allclose(sf.c - sf.A.T @ y, s, atol=1e-8)
 
 
+@pytest.mark.parametrize("pricing", ["dantzig", "devex"])
 @pytest.mark.parametrize("refactor_every", [1, 3, 1000])
-def test_refactor_frequency_does_not_change_answer(refactor_every):
+def test_refactor_frequency_does_not_change_answer(refactor_every, pricing):
     lp = instances.random_lp(40, 30, 10, seed=7)
     ref = solve(lp, "highs").objective
-    assert solve(lp, "cpp", refactor_every=refactor_every).objective == pytest.approx(ref, rel=1e-8)
+    res = solve(lp, "cpp", refactor_every=refactor_every, pricing=pricing)
+    assert res.objective == pytest.approx(ref, rel=1e-8)
+
+
+def test_devex_on_planning_lp_matches_highs():
+    from supplychain import STORES, build_planning_data
+    from supplychain.stochastic import build_two_stage
+    rng = np.random.default_rng(0)
+    demand = np.array([20000.0, 3000.0, 7000.0])[None, :, None] * rng.uniform(0.6, 1.4, (10, 3, 6))
+    data = build_planning_data(demand, list(STORES))
+    scen = demand[None] * np.exp(rng.normal(0, 0.1, (4, *demand.shape)))
+    lp = build_two_stage(data, scen)[0]
+    ref = solve(lp, "highs").objective
+    dantzig = solve(lp, "cpp", pricing="dantzig")
+    devex = solve(lp, "cpp", pricing="devex")
+    assert dantzig.objective == pytest.approx(ref, rel=1e-9)
+    assert devex.objective == pytest.approx(ref, rel=1e-9)
+    assert devex.iterations < dantzig.iterations
 
 
 def test_sparse_input_and_stats():

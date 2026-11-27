@@ -3,6 +3,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "simplex.hpp"
 #include "sparse_lu.hpp"
 
@@ -28,10 +31,13 @@ py::dict simplex(int m, int n,
                  py::array_t<double, py::array::c_style | py::array::forcecast> Ax,
                  py::array_t<double, py::array::c_style | py::array::forcecast> b,
                  py::array_t<double, py::array::c_style | py::array::forcecast> c,
-                 bool bland, double tol, double feas_tol, long long max_iter, int refactor_every,
-                 int bland_after) {
+                 const std::string& pricing, double tol, double feas_tol, long long max_iter,
+                 int refactor_every, int bland_after) {
     SimplexOptions opt;
-    opt.bland = bland;
+    if (pricing == "dantzig") opt.pricing = lpcore::Pricing::Dantzig;
+    else if (pricing == "bland") opt.pricing = lpcore::Pricing::Bland;
+    else if (pricing == "devex") opt.pricing = lpcore::Pricing::Devex;
+    else throw std::invalid_argument("pricing must be 'dantzig', 'bland' or 'devex'");
     opt.tol = tol;
     opt.feas_tol = feas_tol;
     opt.max_iter = max_iter;
@@ -85,7 +91,7 @@ py::tuple lu_solve(int m,
 PYBIND11_MODULE(_cpp, mod) {
     mod.doc() = "Sparse revised simplex and LU factorisation in C++";
     mod.def("simplex", &simplex, py::arg("m"), py::arg("n"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"),
-            py::arg("b"), py::arg("c"), py::arg("bland") = false, py::arg("tol") = 1e-9,
+            py::arg("b"), py::arg("c"), py::arg("pricing") = "devex", py::arg("tol") = 1e-9,
             py::arg("feas_tol") = 1e-7, py::arg("max_iter") = -1, py::arg("refactor_every") = 50,
             py::arg("bland_after") = 50);
     mod.def("lu_solve", &lu_solve, py::arg("m"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"), py::arg("rhs"));
