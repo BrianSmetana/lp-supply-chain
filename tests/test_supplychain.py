@@ -205,6 +205,43 @@ def test_gbm_quantiles_ordered_and_beats_moving_average(panel):
     assert 0.5 <= res.set_index("model").loc["gbm", "coverage"] <= 1.0
 
 
+def test_trend_base_projects_growth():
+    """On a series growing exactly 10 % a year, the trend base is level * 1.1^(h/52)."""
+    from supplychain.forecast import _features, LEVEL_WEEKS
+    n = 200
+    y = 1000.0 * 1.1 ** (np.arange(n) / 52)
+    weeks = pd.date_range("2011-01-29", periods=n, freq="7D")
+    p = Panel(keys=[("CA_1", "FOODS")], week_start=pd.DatetimeIndex(weeks), y=y[None, :],
+              price=np.ones((1, n)), snap=np.zeros((1, n)), events=np.zeros((1, n)))
+    origin, H = 150, 13
+    _, flat, _ = _features(p, origin, H, trend=False)
+    _, trend, _ = _features(p, origin, H, trend=True)
+    level = y[origin - LEVEL_WEEKS + 1 : origin + 1].mean()
+    assert np.allclose(flat, level)
+    assert np.allclose(trend, level * 1.1 ** (np.arange(1, H + 1) / 52), rtol=1e-9)
+
+
+def test_calibrated_gbm(panel):
+    origin, H = panel.n_weeks - 14, 13
+    m = GBMForecaster(max_iter=60, trend=True, half_life=52, calibrate=True, calib_origins=4)
+    pred = m.fit(panel, origin, H).predict(panel, origin, H)
+    assert m.bias_factor.shape == (H,) and np.all(m.bias_factor > 0)
+    assert np.isfinite(m.widen)
+    assert np.all(pred[0.1] <= pred[0.5]) and np.all(pred[0.5] <= pred[0.9])
+    assert np.all(pred[0.1] >= 0)
+
+
+def test_calibration_only_uses_observed_data(panel):
+    """Changing anything after the origin must not change a calibrated forecast."""
+    origin, H = panel.n_weeks - 30, 13
+    m = GBMForecaster(max_iter=40, calibrate=True, calib_origins=3)
+    before = m.fit(panel, origin, H).predict(panel, origin, H)[0.5]
+    tampered = Panel(panel.keys, panel.week_start, panel.y.copy(), panel.price, panel.snap, panel.events)
+    tampered.y[:, origin + 1 :] *= 10.0
+    after = m.fit(tampered, origin, H).predict(tampered, origin, H)[0.5]
+    assert np.allclose(before, after)
+
+
 def test_gbm_can_forecast_past_the_data(panel):
     origin = panel.n_weeks - 1
     pred = GBMForecaster(max_iter=50).fit(panel, origin, 13).predict(panel, origin, 13)

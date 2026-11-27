@@ -121,15 +121,50 @@ The last 13 weeks are held out as the planning window.
 | moving average (8 weeks) | 9.3 % | −2.7 % | – |
 | seasonal naive | 13.0 % | −9.5 % | – |
 
-The GBM wins at every one of the six origins. Two weaknesses are worth
-knowing about:
+The GBM wins at every one of the six origins. Its 10–90 % band is slightly
+too narrow: it covers 75.5 % rather than 80 %, falling to 67 % for the origin
+spanning Christmas.
 
-* **Under-forecasting.** The bias is negative at every origin. Two fixes were
-  tried and did not help: a year-over-year growth feature (WAPE 6.8 %, bias
-  −2.75 %) and a mean (squared-error) loss instead of the median (WAPE 7.0 %,
-  bias −2.6 %). The cause is still open.
-* **Intervals slightly too narrow.** The 10–90 % band covers 75.5 % rather
-  than 80 %, falling to 67 % for the origin spanning Christmas.
+#### Investigating the −3 % bias
+
+**Diagnosis.** The bias grows with horizon: about −2 % for weeks 1–4 ahead and
+about −5 % for weeks 10–13. In-sample bias is only about −1 %. M5's
+year-over-year growth swings between regimes: +25 % in 2012, about 0 % in
+2014, and +10–15 % in 2015–16. A model that predicts ratios to the current
+level learns the historical average growth, so it under-forecasts when growth
+accelerates, as it does in the test window.
+
+**Protocol.** Candidate fixes were compared on five *validation* origins
+(Jun 2014 – Jan 2015, all targets before the test window). They were scored on
+the test origins only afterwards. Run them with
+`scripts/forecast_experiments.py`.
+
+| variant | validation WAPE | bias | coverage | test WAPE | bias | coverage |
+|---|---|---|---|---|---|---|
+| **GBM (kept)** | **5.97 %** | −1.4 % | **77.6 %** | **6.73 %** | −3.0 % | 75.5 % |
+| + trend-adjusted base | 6.43 % | −3.0 % | 75.3 % | 7.01 % | −3.1 % | 76.1 % |
+| + recency weighting (52-week half-life) | 6.02 % | −1.2 % | 75.3 % | 6.83 % | −3.1 % | 71.2 % |
+| + split-conformal calibration | 6.14 % | −1.7 % | 72.7 % | – | – | – |
+| + trend + calibration | 6.48 % | −1.6 % | 72.5 % | 6.85 % | **−0.7 %** | 75.0 % |
+
+What the options do:
+
+* **Trend-adjusted base:** the forecast is a ratio to the level projected
+  forward at the current year-over-year growth rate.
+* **Calibration:** a per-horizon multiplicative bias correction, followed by
+  conformalised quantile regression (CQR). Both are learned on held-out recent
+  origins.
+
+Earlier attempts, a raw year-over-year growth feature and a squared-error loss
+instead of the median, also did not help (bias −2.75 % and −2.6 %).
+
+**Result.** No fix beats the baseline on validation, so the baseline is kept.
+Trend + calibration removes most of the test-period bias, but it loses in the
+flat 2014 regime. Choosing it after seeing the test scores would mean fitting
+to the test set. The options remain available in `GBMForecaster`, off by
+default. Phase 3 handles the remaining risk through the decision model rather
+than the forecast: scenarios built from the quantiles let the optimiser trade
+lost sales against inventory explicitly.
 
 **13-week plan** (12 Feb – 14 May 2016): $9.59 M total cost, of which
 production is $8.20 M, inbound freight $0.86 M, outbound freight $0.53 M and
