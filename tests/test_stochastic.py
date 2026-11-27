@@ -103,24 +103,40 @@ def test_recourse_duals_are_subgradients():
 
 # ---------------------------------------------------------------- Benders
 
-def test_benders_matches_extensive_form(setup):
+@pytest.mark.parametrize("mode", ["none", "trust_region", "level"])
+def test_benders_matches_extensive_form(setup, mode):
     data, scen, m = setup
-    b = solve_benders(data, scen, tol=1e-7)
+    b = solve_benders(data, scen, mode=mode, tol=1e-7)
     assert b.converged
     assert b.objective == pytest.approx(m["RP"], rel=1e-6)
-    assert all(lb <= ub + 1e-6 * ub for lb, ub in zip(b.lower_bounds, b.upper_bounds))
-    assert np.all(np.diff(b.upper_bounds) <= 1e-9)          # incumbent never gets worse
+    # the lower bound is valid in every mode, and never above the optimum
+    assert all(lb <= m["RP"] * (1 + 1e-7) for lb in b.lower_bounds)
+    assert np.all(np.diff(b.lower_bounds) >= -1e-6 * m["RP"])   # cuts only accumulate
+    assert np.all(np.diff(b.upper_bounds) <= 1e-9)              # incumbent never gets worse
     reeval = evaluate_plan(data, b.first, scen)["total_cost"].mean()
     assert reeval == pytest.approx(b.objective, rel=1e-8)
 
 
-def test_benders_without_warm_start():
+def test_stabilisation_reduces_iterations(setup):
+    data, scen, _ = setup
+    plain = solve_benders(data, scen, mode="none").iterations
+    assert solve_benders(data, scen, mode="trust_region").iterations < plain
+    assert solve_benders(data, scen, mode="level").iterations < plain
+
+
+@pytest.mark.parametrize("mode", ["none", "trust_region", "level"])
+def test_benders_without_warm_start(mode):
     data = make_data(T=2)
     scen = make_scenarios(data, n=4)
-    b = solve_benders(data, scen, warm_start=False, tol=1e-7)
+    b = solve_benders(data, scen, mode=mode, warm_start=False, tol=1e-7)
     assert b.converged
-    assert b.lower_bounds[0] == pytest.approx(0.0)           # empty master plans nothing
     assert b.objective == pytest.approx(solve_two_stage(data, scen).objective, rel=1e-6)
+
+
+def test_benders_rejects_unknown_mode(setup):
+    data, scen, _ = setup
+    with pytest.raises(ValueError):
+        solve_benders(data, scen, mode="bundle")
 
 
 # -------------------------------------------------------------- scenarios

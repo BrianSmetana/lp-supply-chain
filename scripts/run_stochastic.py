@@ -137,22 +137,24 @@ def main() -> None:
 
     # -------------------------------------------------------------- Benders
     if args.benders:
-        t0 = time.time()
-        b = solve_benders(data, sc_in, tol=1e-6)
-        summary.update(benders_objective=b.objective, benders_iterations=b.iterations,
-                       benders_cuts=b.n_cuts, benders_seconds=time.time() - t0,
-                       extensive_form_seconds=rp.solve_time)
-        print(f"\nBenders: ${b.objective:,.0f} ({(b.objective - rp.objective) / rp.objective:+.1e} vs extensive form), "
-              f"{b.iterations} iterations, {b.n_cuts} cuts, {time.time() - t0:.0f}s "
-              f"(extensive form {rp.solve_time:.1f}s)")
-        fig, ax = plt.subplots(figsize=(7, 4))
-        ax.plot(range(1, b.iterations + 1), b.upper_bounds, label="upper bound (best plan)")
-        ax.plot(range(1, b.iterations + 1), b.lower_bounds, label="lower bound (master)")
-        ax.axhline(rp.objective, color="black", lw=0.8, ls="--", label="extensive form optimum")
-        ax.set_ylim(rp.objective * 0.97, rp.objective * 1.03)
+        summary["extensive_form_seconds"] = rp.solve_time
+        runs, fig, ax = [], *plt.subplots(figsize=(7, 4))
+        print(f"\nL-shaped decomposition, {N} scenarios (extensive form: {rp.solve_time:.1f}s):")
+        for mode in ("none", "trust_region", "level"):
+            b = solve_benders(data, sc_in, mode=mode, tol=1e-6)
+            runs.append({"mode": mode, "objective": b.objective,
+                         "rel_diff_vs_extensive": (b.objective - rp.objective) / rp.objective,
+                         "iterations": b.iterations, "serious_steps": b.serious_steps,
+                         "cuts": b.n_cuts, "seconds": b.solve_time, "converged": b.converged})
+            print(f"  {mode:<13} {b.iterations:4d} iterations, {b.n_cuts:5d} cuts, {b.solve_time:6.0f}s, "
+                  f"objective {runs[-1]['rel_diff_vs_extensive']:+.1e} vs extensive form")
+            gap = (np.array(b.upper_bounds) - np.array(b.lower_bounds)) / np.array(b.upper_bounds)
+            ax.semilogy(range(1, b.iterations + 1), np.maximum(gap, 1e-8), label=mode.replace("_", " "))
+        pd.DataFrame(runs).to_csv(out / "benders_modes.csv", index=False)
+        ax.axhline(1e-6, color="black", lw=0.8, ls="--", label="tolerance")
         ax.set_xlabel("iteration")
-        ax.set_ylabel("expected cost ($)")
-        ax.set_title("L-shaped decomposition convergence")
+        ax.set_ylabel("relative optimality gap (UB - LB) / UB")
+        ax.set_title(f"L-shaped convergence on M5, {N} scenarios")
         ax.legend()
         fig.tight_layout()
         fig.savefig(out / "benders.png", dpi=130)

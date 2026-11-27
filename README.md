@@ -277,13 +277,40 @@ Columbus about $0. The West Coast capacity shortfall holds up under uncertainty.
 
 Multi-cut Benders: the master holds the first stage plus one θ per scenario,
 the cuts come from the recourse duals on the DC balance rows, and the
-mean-demand plan provides warm-start cuts. It reproduces the extensive-form
-optimum to 6 × 10⁻⁷. At this size it is much slower than solving the extensive
-form directly with HiGHS: 142 iterations and 561 s against 17 s. The bounds
-zig-zag, a known weakness of plain Benders. Its advantages appear with many
-more scenarios, or when subproblems can be solved in parallel.
-Regularisation (level or trust-region methods) is the standard remedy and the
-next improvement here.
+mean-demand plan provides warm-start cuts. Plain cutting planes zig-zag,
+because early cuts are a poor model far from where they were made. Two
+stabilisations are implemented. Both keep the master an LP, measure distance
+on DC arrivals (the only first-stage quantity the recourse sees), and solve
+the unrestricted master each iteration so the lower bound and the stopping
+test are the same in every mode.
+
+* **Trust region** (Linderoth & Wright, 2003): candidates must lie within an
+  L∞ box around the incumbent. The box doubles after a successful step that
+  reaches its edge and shrinks when candidates under-deliver.
+* **Level bundle** (Lemaréchal, Nemirovskii & Nesterov, 1995): the candidate
+  is the plan closest to the incumbent whose modelled cost is below
+  LB + 0.3·(UB − LB).
+
+On M5 with 50 scenarios, all three modes reach the extensive-form optimum to
+within the 10⁻⁶ tolerance:
+
+| mode | iterations | cuts | time | vs extensive form |
+|---|---|---|---|---|
+| plain | 143 | 6,804 | 611 s | +6.1 × 10⁻⁷ |
+| trust region | 80 | 3,613 | 443 s | +8.0 × 10⁻⁷ |
+| **level bundle** | **41** | **1,717** | **89 s** | +4.0 × 10⁻⁷ |
+
+The level method needs 3.5× fewer iterations and runs 6.9× faster than plain
+Benders. Each of its iterations is also cheaper, because fewer cuts keep the
+master small, whereas the trust region solves two masters per iteration. On
+the small test instance the parameters are not delicate: 25–33 iterations for
+trust-region Δ₀ ∈ {0.1, 0.5, 2} and 29–39 for level λ ∈ {0.15, 0.3, 0.5},
+against 58 for plain Benders. Defaults are the textbook values, not tuned.
+
+HiGHS still solves the 90 k-variable extensive form in about 16 s, so at
+50 scenarios the direct solve is the right tool. Decomposition pays off when
+the extensive form no longer fits in memory, or when the 50 independent
+subproblems per iteration are solved in parallel.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_stochastic.py --m5-dir <folder with the csv files> --benders --sensitivity
