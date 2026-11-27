@@ -1,5 +1,7 @@
 # lp-supply-chain
 
+[![CI](https://github.com/BrianSmetana/lp-supply-chain/actions/workflows/ci.yml/badge.svg)](https://github.com/BrianSmetana/lp-supply-chain/actions/workflows/ci.yml)
+
 **Linear programming from the ground up, applied to supply-chain planning
 under uncertain demand.** The project covers:
 
