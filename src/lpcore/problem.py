@@ -19,6 +19,10 @@ Each original variable is mapped to non-negative standard-form columns:
 * free                  x = z+ - z-
 
 Inequality rows and finite upper bounds get slack columns.
+
+Constraint matrices may be dense arrays or scipy.sparse matrices. If either
+is sparse, the standard form is kept sparse too (needed for large models such
+as stochastic programs); otherwise everything stays dense.
 """
 
 from __future__ import annotations
@@ -27,16 +31,22 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import scipy.sparse as sp
 
 _SHIFT, _MIRROR, _FREE = 0, 1, 2
 
 
-def _as_rows(A: Any, b: Any, n: int, label: str) -> tuple[np.ndarray, np.ndarray]:
+def _as_rows(A: Any, b: Any, n: int, label: str):
     if A is None and b is None:
         return np.zeros((0, n)), np.zeros(0)
     if A is None or b is None:
         raise ValueError(f"A_{label} and b_{label} must be given together")
     b = np.asarray(b, dtype=float).ravel()
+    if sp.issparse(A):
+        A = sp.csr_array(A, dtype=float)
+        if A.shape != (b.size, n):
+            raise ValueError(f"A_{label} has shape {A.shape}, expected ({b.size}, {n})")
+        return A, b
     A = np.asarray(A, dtype=float)
     if A.size == 0:
         A = A.reshape(0, n)
@@ -137,52 +147,43 @@ class LinearProgram:
         )
 
     # --------------------------------------------------------- standard form
+    @property
+    def is_sparse(self) -> bool:
+        return sp.issparse(self.A_ub) or sp.issparse(self.A_eq)
+
     def to_standard_form(self) -> "StandardForm":
         n = self.n_vars
-        kinds = np.empty(n, dtype=int)
-        cols = np.empty(n, dtype=int)
-        x_offset = np.zeros(n)
-        boxed: list[int] = []
-        k = 0
-        for j in range(n):
-            lo, hi = self.lb[j], self.ub[j]
-            cols[j] = k
-            if np.isfinite(lo):
-                kinds[j], x_offset[j] = _SHIFT, lo
-                if np.isfinite(hi):
-                    boxed.append(j)
-                k += 1
-            elif np.isfinite(hi):
-                kinds[j], x_offset[j] = _MIRROR, hi
-                k += 1
-            else:
-                kinds[j] = _FREE
-                k += 2
-        n_struct = k
+        finite_lo, finite_hi = np.isfinite(self.lb), np.isfinite(self.ub)
+        kinds = np.where(finite_lo, _SHIFT, np.where(finite_hi, _MIRROR, _FREE))
+        width = np.where(kinds == _FREE, 2, 1)
+        cols = np.concatenate([[0], np.cumsum(width)[:-1]]).astype(int)
+        n_struct = int(width.sum())
+        x_offset = np.where(finite_lo, self.lb, np.where(finite_hi, self.ub, 0.0))
+        boxed_arr = np.flatnonzero(finite_lo & finite_hi)
 
-        T = np.zeros((n, n_struct))
-        for j in range(n):
-            if kinds[j] == _SHIFT:
-                T[j, cols[j]] = 1.0
-            elif kinds[j] == _MIRROR:
-                T[j, cols[j]] = -1.0
-            else:
-                T[j, cols[j]] = 1.0
-                T[j, cols[j] + 1] = -1.0
+        # x = x_offset + T z, with T stored sparse (one or two entries per row)
+        free = np.flatnonzero(kinds == _FREE)
+        T = sp.csr_array(
+            (
+                np.concatenate([np.where(kinds == _MIRROR, -1.0, 1.0), -np.ones(free.size)]),
+                (np.concatenate([np.arange(n), free]), np.concatenate([cols, cols[free] + 1])),
+            ),
+            shape=(n, n_struct),
+        )
 
-        boxed_arr = np.array(boxed, dtype=int)
         n_ub, n_eq, n_bnd = self.n_ub, self.n_eq, boxed_arr.size
-        m = n_ub + n_eq + n_bnd
-        N = n_struct + n_ub + n_bnd
-
-        A = np.zeros((m, N))
-        A[:n_ub, :n_struct] = self.A_ub @ T
-        A[:n_ub, n_struct : n_struct + n_ub] = np.eye(n_ub)
-        A[n_ub : n_ub + n_eq, :n_struct] = self.A_eq @ T
-        for i, j in enumerate(boxed_arr):
-            r = n_ub + n_eq + i
-            A[r, cols[j]] = 1.0
-            A[r, n_struct + n_ub + i] = 1.0
+        zeros = lambda r, c: sp.csr_array((r, c))  # noqa: E731
+        bound_rows = sp.csr_array(
+            (np.ones(n_bnd), (np.arange(n_bnd), cols[boxed_arr])), shape=(n_bnd, n_struct)
+        )
+        A = sp.vstack([
+            sp.hstack([sp.csr_array(self.A_ub) @ T, sp.eye_array(n_ub), zeros(n_ub, n_bnd)]),
+            sp.hstack([sp.csr_array(self.A_eq) @ T, zeros(n_eq, n_ub), zeros(n_eq, n_bnd)]),
+            sp.hstack([bound_rows, zeros(n_bnd, n_ub), sp.eye_array(n_bnd)]),
+        ]).tocsr()
+        N = A.shape[1]
+        if not self.is_sparse:
+            A = A.toarray()
 
         b = np.concatenate(
             [
@@ -193,7 +194,7 @@ class LinearProgram:
         )
         sign = -1.0 if self.maximize else 1.0
         c = np.zeros(N)
-        c[:n_struct] = sign * (self.c @ T)
+        c[:n_struct] = sign * (T.T @ self.c)
         return StandardForm(
             c=c,
             A=A,

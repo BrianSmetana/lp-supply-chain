@@ -10,7 +10,7 @@ supply-chain planning under uncertain demand.
 |---|---|---|
 | 1 | Python reference solvers: revised simplex and Mehrotra interior point | **done** |
 | 2 | Supply-chain planning model and demand-forecasting pipeline on real data | **done** (M5 results below) |
-| 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | planned |
+| 3 | Two-stage stochastic LP, sensitivity / shadow-price analysis | **done** |
 | 4 | Sparse C++ simplex core via pybind11, benchmarks on Netlib | planned |
 | 5 | Write-up, plots, interactive demo | planned |
 | 6 | (Optional) branch-and-bound for MILP (facility location) | planned |
@@ -184,6 +184,111 @@ simplex and the Python interior-point method agree to the cent, taking 0.06 s,
   to build inventory ahead of demand. Demand uncertainty (Phase 3) is what
   makes buffers worth holding.
 
+## Phase 3: planning under uncertainty
+
+### Model (`stochastic.py`)
+
+A two-stage stochastic LP.
+
+* **First stage**, decided now: production, overtime and plant → DC
+  shipments for all 13 weeks.
+* **Second stage**, per demand scenario: DC → store shipments, inventory,
+  lost sales and disposal of excess stock. Disposal guarantees *complete
+  recourse*: every first-stage plan is feasible in every scenario.
+
+The second stage sees a whole scenario at once, which makes recourse slightly
+optimistic. A rolling-horizon simulation would remove that and is a natural
+extension. With 50 scenarios the extensive form has 90,207 variables; HiGHS
+solves it in about 17 s. `lpcore.LinearProgram` now accepts sparse matrices to
+handle this size.
+
+### Scenarios (`scenarios.py`)
+
+Each scenario applies a whole 13-week × 30-series matrix of the forecaster's
+*actual out-of-sample errors*, taken from 104 past origins, to today's median
+forecast. This keeps the strong correlation of errors across stores and weeks
+found in the bias analysis. As a baseline, independent cells are drawn from a
+split log-normal fitted to each 10/50/90 % quantile triple:
+
+| scenario generator | cells inside 10–90 % | actual 13-week total ranks at | CV of total |
+|---|---|---|---|
+| historical-error bootstrap | 78 % | 48th percentile | 2.6 % |
+| independent cells | 74 % | above **all** scenarios | 0.4 % |
+
+The independent scenarios let errors cancel across 390 cells, so they declare
+the realised network total impossible.
+
+### Results on M5 (plan window 20 Feb – 14 May 2016)
+
+**Stochastic-programming metrics** over 50 in-sample scenarios:
+
+| EV | WS | RP | EEV | VSS = EEV − RP | EVPI = RP − WS |
+|---|---|---|---|---|---|
+| $9.712 M | $9.712 M | $10.011 M | $10.070 M | **$58 k** | **$299 k** |
+
+The test suite checks the textbook ordering EV ≤ WS ≤ RP ≤ EEV.
+
+**Each plan scored three ways.** In-sample uses the 50 scenarios it was
+optimised against. Out-of-sample uses 52 scenarios built from the *other*
+half of the historical error matrices (alternating origins). The last two
+columns score it on the demand that actually happened.
+
+| plan | units | in-sample cost | out-of-sample cost | 95th pct cost | OOS fill | actual cost | actual fill |
+|---|---|---|---|---|---|---|---|
+| median forecast (Phase 2) | 3.652 M | $10.111 M | $10.060 M | $10.570 M | 97.9 % | $10.159 M | 96.9 % |
+| mean of scenarios (EV) | 3.701 M | $10.070 M | $10.034 M | $10.503 M | 98.6 % | **$10.114 M** | 97.8 % |
+| **stochastic (bootstrap)** | 3.731 M | **$10.011 M** | **$9.998 M** | **$10.426 M** | **99.1 %** | $10.174 M | **98.0 %** |
+| stochastic (independent) | 3.657 M | $10.083 M | $10.036 M | $10.529 M | 98.1 % | $10.200 M | 96.7 % |
+
+* **The stochastic plan has the lowest expected cost out of sample.** It beats
+  the mean-demand plan by $37 k and the Phase 2 plan by $63 k. It also cuts
+  the 95th-percentile cost by $77 k and $144 k, and gives the best fill rate.
+  The in-sample advantage (VSS $58 k) shrinks to $37 k out of sample, the usual
+  optimism of sample-average approximation.
+* **On the single realised 13 weeks the stochastic plan cost $60 k more** than
+  the mean-demand plan. Realised demand landed at the 48th percentile, a
+  typical outcome in which the extra 30 k units of buffer were not needed. Its
+  advantage is in expectation and in the expensive tail, which one realisation
+  cannot show.
+* **Correlated scenarios matter.** Planning on independent scenarios produces
+  almost no buffer and does no better than the mean-demand plan.
+* **The scenario mean beats the median forecast.** The bootstrap carries the
+  forecaster's historical under-forecast into the scenarios, which closes part
+  of the gap found in Phase 2.
+
+**Sensitivity to the lost-sale penalty** (`--sensitivity`):
+
+| penalty (× price) | 0.9 | 1.2 | 1.5 | 2.5 | 4.0 |
+|---|---|---|---|---|---|
+| VSS (% of cost) | 0.64 % | 0.35 % | 0.58 % | 1.98 % | 4.70 % |
+| stochastic plan fill rate | 96.5 % | 98.5 % | 99.1 % | 99.5 % | 99.7 % |
+| mean-demand plan fill rate | 98.5 % | 98.5 % | 98.5 % | 98.5 % | 98.5 % |
+
+The mean-demand plan ignores the penalty entirely: it always serves the mean.
+The stochastic plan moves along the newsvendor trade-off. It accepts more lost
+sales when they are cheap and holds more buffer when they are expensive, and
+the value of modelling uncertainty grows to 4.7 % of cost.
+
+**Shadow prices.** Expected Reno capacity value is $0.48/unit under
+uncertainty, against $0.50 in the deterministic model. Memphis is $0.03 and
+Columbus about $0. The West Coast capacity shortfall holds up under uncertainty.
+
+### L-shaped decomposition (`benders.py`)
+
+Multi-cut Benders: the master holds the first stage plus one θ per scenario,
+the cuts come from the recourse duals on the DC balance rows, and the
+mean-demand plan provides warm-start cuts. It reproduces the extensive-form
+optimum to 6 × 10⁻⁷. At this size it is much slower than solving the extensive
+form directly with HiGHS: 142 iterations and 561 s against 17 s. The bounds
+zig-zag, a known weakness of plain Benders. Its advantages appear with many
+more scenarios, or when subproblems can be solved in parallel.
+Regularisation (level or trust-region methods) is the standard remedy and the
+next improvement here.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_stochastic.py --m5-dir <folder with the csv files> --benders --sensitivity
+```
+
 ## Testing
 
 `tests/` checks every solver on:
@@ -210,7 +315,12 @@ src/supplychain/
   m5.py          M5 loader, weekly aggregation, synthetic M5-shaped data
   forecast.py    baselines, quantile GBM, rolling-origin backtest
   model.py       planning data, LP builder, solution and shadow prices
+  scenarios.py   historical-error bootstrap and independent scenarios, diagnostics
+  stochastic.py  two-stage extensive form, recourse, EV/EEV/VSS/WS/EVPI
+  benders.py     multi-cut L-shaped decomposition
 scripts/
-  run_plan.py    end-to-end: data -> forecast -> plan -> tables and charts
+  run_plan.py            end-to-end: data -> forecast -> plan -> tables and charts
+  forecast_experiments.py  forecaster variants on validation / test origins
+  run_stochastic.py      Phase 3: scenarios, stochastic plan, OOS evaluation, sensitivity
 tests/
 ```

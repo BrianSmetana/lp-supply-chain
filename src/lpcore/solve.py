@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+import scipy.sparse as sp
+
 from .ipm import mehrotra_ipm
 from .problem import LinearProgram, StandardForm
 from .reference import solve_highs
@@ -11,6 +13,7 @@ from .result import LPResult, StandardFormSolution, Status
 from .simplex import revised_simplex
 
 METHODS = ("simplex", "ipm", "highs")
+MAX_DENSE_ENTRIES = 50_000_000   # ~400 MB of float64
 
 
 def solve(lp: LinearProgram, method: str = "simplex", **options) -> LPResult:
@@ -24,14 +27,23 @@ def solve(lp: LinearProgram, method: str = "simplex", **options) -> LPResult:
     if method.startswith("highs"):
         return solve_highs(lp, method=method, **options)
 
+    if method not in ("simplex", "ipm", "interior-point"):
+        raise ValueError(f"unknown method {method!r}; choose from {METHODS}")
     t0 = time.perf_counter()
     sf = lp.to_standard_form()
+    A = sf.A
+    if sp.issparse(A):
+        # The reference solvers are dense; refuse sizes that would exhaust memory.
+        if A.shape[0] * A.shape[1] > MAX_DENSE_ENTRIES:
+            raise MemoryError(
+                f"standard form is {A.shape[0]} x {A.shape[1]}; too large for the dense "
+                f"'{method}' solver (limit {MAX_DENSE_ENTRIES:,} entries). Use method='highs'."
+            )
+        A = A.toarray()
     if method == "simplex":
-        raw = revised_simplex(sf.c, sf.A, sf.b, **options)
-    elif method in ("ipm", "interior-point"):
-        raw = mehrotra_ipm(sf.c, sf.A, sf.b, **options)
+        raw = revised_simplex(sf.c, A, sf.b, **options)
     else:
-        raise ValueError(f"unknown method {method!r}; choose from {METHODS}")
+        raw = mehrotra_ipm(sf.c, A, sf.b, **options)
     return _to_original(lp, sf, raw, method, time.perf_counter() - t0)
 
 

@@ -36,6 +36,23 @@ def test_scalar_bounds_broadcast():
     assert np.all(lp.lb == -1) and np.all(lp.ub == 1)
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_sparse_input_matches_dense(seed):
+    import scipy.sparse as sp
+    from lpcore import solve
+    dense = instances.random_lp(n=12, m_ub=6, m_eq=3, seed=seed, maximize=bool(seed % 2))
+    sparse = LinearProgram(dense.c, sp.csr_array(dense.A_ub), dense.b_ub, sp.csr_array(dense.A_eq),
+                           dense.b_eq, dense.bounds, maximize=dense.maximize)
+    sd, ss = dense.to_standard_form(), sparse.to_standard_form()
+    assert not sp.issparse(sd.A) and sp.issparse(ss.A)
+    assert np.allclose(sd.A, ss.A.toarray()) and np.allclose(sd.b, ss.b) and np.allclose(sd.c, ss.c)
+    for method in ("highs", "simplex", "ipm"):
+        rd, rs = solve(dense, method), solve(sparse, method)
+        assert rs.objective == pytest.approx(rd.objective, rel=1e-8)
+        assert rs.duals_ub == pytest.approx(rd.duals_ub, abs=1e-6)
+        assert rs.reduced_costs == pytest.approx(rd.reduced_costs, abs=1e-6)
+
+
 def test_bad_inputs():
     with pytest.raises(ValueError):
         LinearProgram(c=[1, 2], A_ub=[[1, 2, 3]], b_ub=[1])
