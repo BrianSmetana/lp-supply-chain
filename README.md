@@ -367,9 +367,9 @@ objective, to within 2 × 10⁻¹⁶ relative.
 
 The Python simplex is only run where its dense matrices fit in memory.
 
-* **Against the Python reference:** 117–340× faster with identical pivots
-  (Dantzig mode). It also handles problems the dense code cannot hold in
-  memory.
+* **Against the Python reference:** in Dantzig mode, with identical pivots,
+  117–287× faster. With Devex, up to 338× faster (SP-2). It also handles
+  problems the dense code cannot hold in memory.
 * **Devex against Dantzig:** 6.4× fewer iterations and 7.8× faster at 90 k
   columns. On SP-10 it needs the same number of iterations as HiGHS (14.6 k).
   On Klee-Minty it needs 5,121 pivots at n = 20, against Dantzig's
