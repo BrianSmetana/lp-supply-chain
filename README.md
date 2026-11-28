@@ -16,7 +16,7 @@ under uncertain demand.** The project covers:
   L-shaped decomposition.
 
 📐 **[The mathematics](docs/math.md)** · 📊 **[Interactive demo](docs/demo/)** ·
-🧪 195 tests · ⚙️ CI on Ubuntu and Windows
+🧪 224 tests · ⚙️ CI on Ubuntu and Windows
 
 To view the demo locally, run `python -m http.server -d docs/demo` and open
 http://localhost:8000. To publish it, enable GitHub Pages from the `/docs`
@@ -87,6 +87,43 @@ lp = LinearProgram(c=[3, 5], A_ub=[[1, 0], [0, 2], [3, 2]], b_ub=[4, 12, 18], ma
 for method in ("simplex", "ipm", "highs"):
     print(solve(lp, method).summary(), end="\n\n")
 ```
+
+### Solving your own LP files
+
+Any LP in **MPS format**, the standard exchange format used by Netlib, MIPLIB
+and every commercial solver, can be solved from the command line:
+
+```powershell
+.\.venv\Scripts\python.exe -m lpcore model.mps --method cpp --out solution.csv
+```
+
+This prints the model size, status, objective and timings, and writes column
+values and reduced costs (`solution.csv`) and row activities and duals
+(`solution.rows.csv`), keyed by the file's own names. From Python:
+
+```python
+from lpcore import read_mps, write_mps, solve
+
+model = read_mps("model.mps")             # fixed or free MPS, .gz allowed
+res = solve(model.to_linear_program(), "cpp")
+print(model.objective(res.x))             # includes the file's objective constant
+cols, rows = model.solution_table(res)    # pandas tables by column / row name
+
+write_mps(my_linear_program, "out.mps")   # export any LinearProgram
+```
+
+The reader handles:
+
+* the sections ROWS, COLUMNS, RHS, RANGES (all sign cases), BOUNDS and
+  OBJSENSE;
+* the bound types UP, LO, FX, FR, MI, PL, BV, LI and UI;
+* objective constants, extra free rows and integer markers. Integer variables
+  are solved as their LP relaxation, with a warning.
+
+It is tested against HiGHS reading the same files with its own MPS parser. As
+an end-to-end check, the M5 planning LP is exported to MPS, read back and
+solved from the command line, and it gives the same optimum ($9,659,699.75).
+Exported files use generic names (`X0…`, `R0…`, `E0…`).
 
 ### Reproducing the results
 
@@ -477,7 +514,7 @@ The Python simplex is only run where its dense matrices fit in memory.
 
 ## Testing
 
-195 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
+224 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
 cover:
 
 * **Every solver:** textbook problems with known answers (Wyndor Glass,
@@ -493,6 +530,11 @@ cover:
 * **Stochastic programming:** EV ≤ WS ≤ RP ≤ EEV, recourse duals as
   subgradients, complete recourse, and Benders (all three modes) equal to the
   extensive form.
+* **MPS files:** the parser is cross-checked against HiGHS's own MPS reader
+  (objective, solution and row duals) on fixtures covering every section,
+  range and bound type, including `.gz` input. The tests also cover
+  write-then-read round trips, error messages that name the offending line,
+  and the command line.
 * **Forecasting and data:** the M5 loader on fake raw files, quantile ordering,
   and leakage tests showing that data after the forecast origin cannot change
   a forecast or a scenario.
@@ -512,6 +554,8 @@ src/lpcore/
   reference.py   HiGHS reference wrapper (scipy.optimize.linprog)
   solve.py       solve(lp, method=...) entry point
   instances.py   test and benchmark problems
+  mps.py         MPS reader and writer
+  __main__.py    command line: python -m lpcore model.mps
 src/supplychain/
   network.py     sites, distances, cost assumptions
   m5.py          M5 loader, weekly aggregation, synthetic M5-shaped data

@@ -15,6 +15,7 @@ from .result import LPResult, StandardFormSolution, Status
 from .simplex import revised_simplex
 from .ipm import mehrotra_ipm
 from .solve import solve, METHODS
+from .mps import MPSError, MPSModel, read_mps, write_mps
 from . import instances
 
 __all__ = [
@@ -27,6 +28,10 @@ __all__ = [
     "mehrotra_ipm",
     "solve",
     "METHODS",
+    "MPSError",
+    "MPSModel",
+    "read_mps",
+    "write_mps",
     "instances",
 ]
 
