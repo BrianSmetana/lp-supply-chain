@@ -1,10 +1,11 @@
 """Read and write linear programs in MPS format.
 
 MPS is the standard text format for exchanging LPs (Netlib, MIPLIB and every
-commercial solver use it). Both fixed-column and free (whitespace-separated)
-MPS are read, as long as names contain no spaces, which is true of
-essentially all published models. Files ending in ``.gz`` are decompressed
-on the fly.
+commercial solver use it). Both free (whitespace-separated) and fixed-column
+MPS are read. Each data line is split on whitespace first; when that doesn't
+fit, the line is re-read by the fixed column positions, so fixed-format names
+that contain spaces work too. Files ending in ``.gz`` are decompressed on the
+fly.
 
 Supported sections and conventions:
 
@@ -235,6 +236,62 @@ def read_mps(path: str | Path) -> MPSModel:
             set_names[kind + "_warned"] = "yes"
         return False
 
+    # Fixed-format MPS allows spaces inside names (Netlib's FORPLAN has rows
+    # like "DEDO3 1R"). A data line is first split on whitespace; if that does
+    # not make sense (wrong field count, unknown row or column names, or
+    # non-numbers where values belong), it is re-read by fixed column
+    # positions: field 1 in columns 2-3, field 2 in 5-12, field 3 in 15-22,
+    # field 4 in 25-36, field 5 in 40-47 and field 6 in 50-61.
+    def is_number(token: str) -> bool:
+        try:
+            float(token.replace("D", "E").replace("d", "e"))
+            return True
+        except ValueError:
+            return False
+
+    def known_row(rname: str) -> bool:
+        return rname == objective or rname in free_rows or rname in row_index
+
+    def fields_ok(tokens: list[str]) -> bool:
+        if section == "ROWS":
+            return len(tokens) == 2
+        if section == "COLUMNS":
+            if len(tokens) >= 3 and tokens[1].strip("'\"").upper() == "MARKER":
+                return True
+            if len(tokens) not in (3, 5):
+                return False
+            pairs = tokens[1:]
+        elif section in ("RHS", "RANGES"):
+            pairs = tokens[1:] if len(tokens) % 2 == 1 else tokens
+            if len(pairs) not in (2, 4):
+                return False
+        elif section == "BOUNDS":
+            kind = tokens[0].upper()
+            needs_value = kind in ("UP", "LO", "FX", "LI", "UI", "SC")
+            n = 3 if needs_value else 2
+            if kind == "BV" and len(tokens) == 4:
+                return tokens[2] in col_index
+            if len(tokens) not in (n, n + 1):
+                return False
+            cname = tokens[-2] if needs_value else tokens[-1]
+            return cname in col_index and (not needs_value or is_number(tokens[-1]))
+        else:
+            return True
+        return all(known_row(r) for r in pairs[0::2]) and all(is_number(v) for v in pairs[1::2])
+
+    def fixed_split(line: str) -> list[str]:
+        f1, f2, f3, f4, f5, f6 = (line[a:b].strip() for a, b in
+                                  ((1, 3), (4, 12), (14, 22), (24, 36), (39, 47), (49, 61)))
+        if section == "ROWS":
+            return [f1, f2]
+        if section == "COLUMNS":
+            return [f2, f3, f4] + ([f5, f6] if f5 else [])
+        if section in ("RHS", "RANGES"):
+            return ([f2] if f2 else []) + [f3, f4] + ([f5, f6] if f5 else [])
+        if section == "BOUNDS":
+            return [f1] + ([f2] if f2 else []) + [f3] + ([f4] if f4 else [])
+        return line.split()
+
     with _open(path) as fh:
         for lineno, raw in enumerate(fh, start=1):
             line = raw.rstrip("\r\n")
@@ -259,6 +316,12 @@ def read_mps(path: str | Path) -> MPSModel:
                 continue
             if not line[0].isspace() and section is None:
                 raise MPSError(f"line {lineno}: unknown section {tokens[0]!r}")
+            if section in ("ROWS", "COLUMNS", "RHS", "RANGES", "BOUNDS") and not fields_ok(tokens):
+                # Use the fixed-column reading only if it makes sense; otherwise keep the
+                # whitespace split so the error message describes the real problem.
+                fixed = fixed_split(line)
+                if fields_ok(fixed):
+                    tokens = fixed
 
             if section == "OBJSENSE":
                 maximize = tokens[0].upper().startswith("MAX")

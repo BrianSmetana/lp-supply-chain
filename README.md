@@ -16,7 +16,7 @@ under uncertain demand.** The project covers:
   L-shaped decomposition.
 
 📐 **[The mathematics](docs/math.md)** · 📊 **[Interactive demo](docs/demo/)** ·
-🧪 224 tests · ⚙️ CI on Ubuntu and Windows
+🧪 259 tests · ⚙️ CI on Ubuntu and Windows
 
 To view the demo locally, run `python -m http.server -d docs/demo` and open
 http://localhost:8000. To publish it, enable GitHub Pages from the `/docs`
@@ -31,6 +31,7 @@ folder.
 | **Forecasting** | A global quantile gradient-boosting model reaches 6.7 % WAPE against 9.3 % and 13.0 % for the baselines. A −3 % bias was diagnosed as a growth-regime shift; three fixes were tested on separate validation origins and honestly rejected. |
 | **Stochastic plan** | Lowest *out-of-sample* expected cost ($9.998 M vs $10.034 M for the mean-demand plan), 95th-percentile cost down by $77 k, and fill rate 99.1 %. The value of the stochastic solution grows to 4.7 % of cost as lost sales get pricier. |
 | **Decomposition** | Multi-cut L-shaped method with level-bundle stabilisation: **41 iterations instead of 143**, matching the 90 k-variable extensive form to within 10⁻⁶. |
+| **Netlib** | The MPS reader matches HiGHS's own parser on **all 91** Netlib LPs. After adding scaling, a Harris ratio test, basis repair, perturbation against degenerate stalling and a final feasibility check, the C++ simplex solves **88 of 91** (up from 73). It never returns a wrong optimum, and runs at 2.7× HiGHS's time. |
 | **Business insight** | Shadow prices show Reno capacity worth about $0.50 per unit, because West Coast demand exceeds the nearest plant, while other plants are worth about $0. |
 
 ```mermaid
@@ -65,7 +66,9 @@ flowchart LR
 | 3 | Two-stage stochastic LP, Benders with stabilisation, sensitivity analysis | **done** |
 | 4 | Sparse C++ simplex (LU, Devex, row-wise PRICE) via pybind11, benchmarks | **done** |
 | 5 | Math write-up, figures, interactive demo, CI | **done** |
-| – | Possible extensions: Netlib benchmarks, dual simplex, MILP facility location | open |
+| – | MPS reader and writer, command-line solver, Netlib benchmark | **done** |
+| – | Netlib robustness: scaling, Harris ratio test, basis repair, perturbation, final feasibility check | **done** |
+| – | Possible extensions: presolve, dual simplex, homogeneous self-dual IPM, MILP facility location | open |
 
 ## Quick start
 
@@ -137,6 +140,7 @@ Pass their folder as `--m5-dir`.
 | `python scripts/forecast_experiments.py --m5-dir DIR --split validation` | forecast bias study |
 | `python scripts/run_stochastic.py --m5-dir DIR --benders --sensitivity` | Phase 3 scenarios, plans, VSS, Benders (`reports/stochastic/`) |
 | `python scripts/benchmark_cpp.py --m5-dir DIR` | Phase 4 solver benchmark (`reports/benchmark/`) |
+| `python scripts/benchmark_netlib.py` | Netlib benchmark (`reports/netlib/`; the 91 `.mps.gz` files go in `data/netlib/`) |
 | `python scripts/export_demo.py --m5-dir DIR` | data for the interactive demo (`docs/demo/data.json`) |
 
 ## Method notes
@@ -512,9 +516,129 @@ The Python simplex is only run where its dense matrices fit in memory.
 3. **A dual simplex with bounded variables,** so upper bounds no longer
    become extra rows. This would also close the iteration gap.
 
+## Netlib benchmark (`scripts/benchmark_netlib.py`)
+
+The 91 Netlib LPs are the classic test set for LP codes. They are real models
+from industry and research, many of them degenerate or badly scaled, ranging
+up to 6,071 × 12,230 (`dfl001`). The files come as gzipped MPS from
+[COIN-OR Data-Netlib](https://github.com/coin-or-tools/Data-Netlib) and are
+not committed.
+
+**Method.** Each solve runs in its own process with a time limit: 300 s for
+C++, 30 s for the dense Python solvers. It counts as correct when the
+objective is within 10⁻⁶ (relative) of HiGHS's.
+
+**Parser.** For every problem, HiGHS reads the file with its own MPS reader
+and solves it. Its optimum matches HiGHS solving `lpcore.read_mps`'s
+version of the same problem on all **91 of 91** problems. This includes
+`forplan`, whose fixed-format names contain spaces.
+
+| solver | correct | first run | wrong optimum | time limit | iteration limit | numerical or other | time vs HiGHS (geometric mean, on its correct solves) |
+|---|---|---|---|---|---|---|---|
+| **C++ simplex (Devex)** | **88 / 91** | 73 | **0** | 3 | 0 | 0 | 2.7× |
+| Python simplex (dense) | 62 / 91 | 60 | 0 | 20 | 0 | 9 | 147× |
+| Python Mehrotra IPM (dense) | 50 / 91 | 39 | 3* | 9 | 0 | 29 | 73× |
+
+\* All three are flagged "converged to reduced accuracy": they are off by
+6–8 × 10⁻⁶, outside the 10⁻⁶ bar. The first run had seven such cases.
+
+Together the three lpcore solvers now solve **88 of 91** problems, up from 78.
+The C++ simplex alone solves all 88; only `dfl001`, `pilot` and `woodw`, all
+on the 300 s time limit, remain.
+
+### Robustness work, measured
+
+The first run showed that 17 of the C++ simplex's 18 failures broke down in
+phase 1. The basis became numerically singular, and twice "unbounded" was
+reported in phase 1, which is impossible in exact arithmetic. These changes
+followed:
+
+* **Scaling** (`lpcore/scaling.py`): geometric-mean row and column scaling
+  plus column equilibration, with factors rounded to powers of two. It is on
+  by default for the C++ simplex and the IPM. On test LPs with coefficients
+  spanning up to 3 × 10¹³, the IPM goes from declaring every problem
+  infeasible to solving every one. The dense Python simplex did better
+  unscaled on Netlib (6 problems lost, 2 gained), so it stays unscaled by
+  default.
+* **Harris two-pass ratio test with a relative pivot tolerance** (C++): among
+  near-ties it takes the largest pivot, and pivots below 10⁻⁷ × max|α| are
+  never chosen while a sound one exists.
+* **Relative LU singularity test and basis repair:** dependent columns are
+  swapped for unit columns of unpivoted rows, instead of giving up.
+* **Per-column dual tolerance** (C++): a single tolerance tied to the largest
+  cost had stopped the solver at a non-optimal point once scaling spread the
+  costs out.
+* **A primal feasibility check before declaring optimality**, with restarts.
+  One run with basis repair reported `scsd1` "optimal" at 5.0 against a true
+  optimum of 8.667, from a basis left primal infeasible. Now nothing is
+  reported optimal without passing x_B ≥ 0 and ‖Bx_B − b‖ ≈ 0. If a repair
+  breaks feasibility, the solver restarts from its starting basis with a 100×
+  larger pivot tolerance and more frequent refactorisation. `scsd1` now solves
+  correctly.
+
+After those changes the C++ simplex solved 81 of 91. Most of the remaining
+failures were iteration limits, which a pivot trace showed to be
+**degenerate stalling**:
+
+* phase 1 made progress for about 100 pivots, then its infeasibility froze at
+  exactly the same value (531 on `forplan`, 170 on `tuff`);
+* tens of thousands of zero-length pivots followed, the solver cycling
+  through the same few variables;
+* even pure Bland's rule stalled. It terminates in theory, but can need
+  astronomically many pivots on a massively degenerate vertex.
+
+Two final changes:
+
+* **Perturbation** (C++). After a run of degenerate pivots, every basic
+  variable gets a small random positive increase,
+  ε = 10⁻⁷ (1 + |x_B|)(1 + u). The right-hand side moves by Bε, so the change
+  survives refactorisation, and a fixed seed keeps runs reproducible. The
+  perturbation is removed at the end of each phase, and the final
+  feasibility check still guards the answer. Bland's rule remains the second
+  line of defence.
+* **Pivot consistency check** (C++, Devex). The pivot element is computed
+  from both the column (FTRAN) and the row (BTRAN). If they disagree, the
+  solver refactorises and redoes the iteration instead of pivoting on a stale
+  element.
+
+Former failures that now solve:
+
+| problem | before | after perturbation |
+|---|---|---|
+| `forplan` | 35,150 pivots (limit) | 287 pivots |
+| `tuff` | 51,050 pivots (limit) | 372 pivots |
+| `wood1p` | 141,950 pivots (limit) | 621 pivots |
+| `modszk1` | 115,450 pivots (limit) | 983 pivots |
+| `d6cube` | 330 k pivots (limit) | 15,910 pivots, 3.8 s |
+
+`greenbea` and `scsd8` now solve as well.
+
+Final results for the C++ simplex:
+
+* **Solved:** 88 of 91, against 73 in the first run.
+* **Wrong answers:** none.
+* **Speed:** 2.7× HiGHS on its correct solves (geometric mean), faster than
+  the first run's 2.9× despite solving 15 more problems. The slowest solve is
+  `pilot87` (37 s).
+* **Still failing:** `dfl001` (the largest model) and `pilot` hit the 300 s
+  limit. On `woodw` the pivots computed by FTRAN and BTRAN keep disagreeing
+  even right after refactorisation, so the consistency check keeps sending
+  the solver back to refactorise. It solves in 0.4 s with Dantzig pricing
+  but not with Devex.
+
+**Still missing:**
+
+* a presolve;
+* a dual simplex, which is what HiGHS uses here and the likely route to
+  `dfl001` and `pilot`;
+* falling back to Dantzig pricing when Devex keeps failing the pivot
+  consistency check, which would fix `woodw`;
+* a homogeneous self-dual IPM, which would give genuine infeasibility
+  certificates instead of heuristics.
+
 ## Testing
 
-224 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
+259 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
 cover:
 
 * **Every solver:** textbook problems with known answers (Wyndor Glass,
@@ -553,6 +677,7 @@ src/lpcore/
   cpp.py         wrapper for the C++ simplex (lpcore._cpp)
   reference.py   HiGHS reference wrapper (scipy.optimize.linprog)
   solve.py       solve(lp, method=...) entry point
+  scaling.py     geometric-mean row/column scaling (on by default for cpp and ipm)
   instances.py   test and benchmark problems
   mps.py         MPS reader and writer
   __main__.py    command line: python -m lpcore model.mps
@@ -569,6 +694,7 @@ scripts/
   forecast_experiments.py  forecaster variants on validation / test origins
   run_stochastic.py      Phase 3: scenarios, stochastic plan, OOS evaluation, sensitivity
   benchmark_cpp.py       Phase 4: C++ vs Python simplex vs HiGHS
+  benchmark_netlib.py    Netlib LP benchmark (all three lpcore solvers vs HiGHS)
   export_demo.py         data for the interactive demo
 docs/
   math.md        derivations for every method

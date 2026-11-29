@@ -32,9 +32,14 @@ struct SparseCol {
 class SparseLU {
 public:
     // Factor the m x m basis whose column at basis position k is col(k).
-    // Returns false if the basis is (numerically) singular.
+    // Returns false if the basis is numerically singular: a column whose best
+    // pivot is below rel_tol times the column's largest entry is dependent on
+    // the columns before it. The factorisation then carries on past it, and
+    // deficient_positions() / unpivoted_rows() say which basis positions failed
+    // and which rows were left without a pivot, so the caller can repair the
+    // basis by swapping in unit columns for those rows.
     template <class ColFn>
-    bool factor(int m_, ColFn col, double singular_tol = 1e-12) {
+    bool factor(int m_, ColFn col, double rel_tol = 1e-11) {
         m = m_;
         q.resize(m);
         std::iota(q.begin(), q.end(), 0);
@@ -53,11 +58,16 @@ public:
         stamp_ = 0;
         work_.assign(m, 0.0);
         clear_etas();
+        deficient_.clear();
+        unpivoted_.clear();
 
         for (int k = 0; k < m; ++k) {
             Lp[k] = static_cast<int>(Li.size());
             Up[k] = static_cast<int>(Ui.size());
-            const int top = spsolve(col(q[k]));
+            const SparseCol column = col(q[k]);
+            double colmax = 0.0;
+            for (int p = 0; p < column.nnz; ++p) colmax = std::max(colmax, std::fabs(column.val[p]));
+            const int top = spsolve(column);
             int ipiv = -1;
             double best = -1.0;
             for (int p = top; p < m; ++p) {
@@ -70,7 +80,13 @@ public:
                     Ux.push_back(work_[i]);
                 }
             }
-            if (ipiv < 0 || best <= singular_tol) return false;
+            if (ipiv < 0 || best <= rel_tol * colmax) {   // dependent column: record it and move on
+                deficient_.push_back(q[k]);
+                Ui.resize(Up[k]);
+                Ux.resize(Up[k]);
+                for (int p = top; p < m; ++p) work_[xi_[p]] = 0.0;
+                continue;
+            }
             const double pivot = work_[ipiv];
             Ui.push_back(k);
             Ux.push_back(pivot);
@@ -88,9 +104,19 @@ public:
         }
         Lp[m] = static_cast<int>(Li.size());
         Up[m] = static_cast<int>(Ui.size());
+        if (!deficient_.empty()) {
+            for (int i = 0; i < m; ++i)
+                if (pinv[i] < 0) unpivoted_.push_back(i);
+            return false;
+        }
         for (int& i : Li) i = pinv[i];  // rows -> pivot steps
         return true;
     }
+
+    // After a failed factor(): basis positions whose columns were dependent, and
+    // rows left without a pivot (the same number of each).
+    const std::vector<int>& deficient_positions() const { return deficient_; }
+    const std::vector<int>& unpivoted_rows() const { return unpivoted_; }
 
     // Solve B x = a. In: x indexed by row. Out: x indexed by basis position.
     void ftran(std::vector<double>& x) {
@@ -175,6 +201,7 @@ private:
     std::vector<int> eta_r, eta_p, eta_i;
     std::vector<double> eta_x;
     std::vector<int> xi_, stack_, pstack_, mark_;
+    std::vector<int> deficient_, unpivoted_;
     int stamp_ = 0;
     std::vector<double> work_;
 

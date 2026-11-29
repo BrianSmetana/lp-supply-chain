@@ -194,6 +194,29 @@ def test_gzip_and_solution_table(tmp_path):
     assert list(rows.columns) == ["type", "activity", "lower", "upper", "dual"]
 
 
+def _fixed(f1="", f2="", f3="", f4="", f5="", f6=""):
+    """A fixed-format MPS data line: fields at columns 2-3, 5-12, 15-22, 25-36, 40-47, 50-61."""
+    return (" " + f1.ljust(2) + " " + f2.ljust(8) + "  " + f3.ljust(8) + "  " + f4.ljust(12)
+            + "   " + f5.ljust(8) + "  " + f6).rstrip()
+
+
+def test_fixed_format_names_with_spaces(tmp_path):
+    """Like Netlib's FORPLAN: names containing spaces, readable only by column position."""
+    lines = ["NAME          SPACED", "ROWS", _fixed("N", "COST"), _fixed("L", "LIM 1"), _fixed("G", "LIM 2"),
+             _fixed("E", "MY EQN"), "COLUMNS",
+             _fixed("", "X ONE", "COST", "1", "LIM 1", "1"), _fixed("", "X ONE", "LIM 2", "1"),
+             _fixed("", "Y TWO", "COST", "2", "LIM 1", "1"), _fixed("", "Y TWO", "MY EQN", "-1"),
+             _fixed("", "Z THREE", "COST", "3", "LIM 2", "1"), _fixed("", "Z THREE", "MY EQN", "1"),
+             "RHS", _fixed("", "RHS 1", "LIM 1", "4", "LIM 2", "1"), _fixed("", "RHS 1", "MY EQN", "7"),
+             "BOUNDS", _fixed("UP", "BND 1", "X ONE", "4"), _fixed("LO", "BND 1", "Y TWO", "-1"),
+             _fixed("UP", "BND 1", "Y TWO", "1"), "ENDATA"]
+    model, res = solve_file(write(tmp_path, "\n".join(lines) + "\n"), "highs")
+    assert model.row_names == ["LIM 1", "LIM 2", "MY EQN"]
+    assert model.col_names == ["X ONE", "Y TWO", "Z THREE"]
+    assert model.lb.tolist() == [0, -1, 0] and model.ub.tolist() == [4, 1, np.inf]
+    assert model.objective(res.x) == pytest.approx(16.0, abs=1e-8)    # same LP as TESTPROB
+
+
 def test_negative_upper_bound_convention(tmp_path):
     text = TESTPROB.replace(" UP BND1      XONE         4", " UP BND1      XONE        -2")
     with pytest.warns(UserWarning, match="negative UP"):

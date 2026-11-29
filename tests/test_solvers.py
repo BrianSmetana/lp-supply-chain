@@ -52,7 +52,7 @@ def test_klee_minty(method, n):
 
 @pytest.mark.parametrize("n", [3, 5, 8])
 def test_klee_minty_dantzig_visits_every_vertex(n):
-    res = solve(instances.klee_minty(n), "simplex", pricing="dantzig")
+    res = solve(instances.klee_minty(n), "simplex", pricing="dantzig", scale=False)
     assert res.iterations == 2**n - 1
 
 

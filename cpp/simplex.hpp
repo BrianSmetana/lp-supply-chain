@@ -41,6 +41,8 @@ struct SimplexOptions {
     long long max_iter = -1;     // -1: max(10000, 50 (m + n))
     int refactor_every = 50;
     int bland_after = 50;
+    long long trace_from = -1;     // debug: record pivots from this iteration on (-1: off)
+    int trace_count = 0;           // debug: how many pivots to record
 };
 
 struct SimplexResult {
@@ -49,10 +51,17 @@ struct SimplexResult {
     std::vector<int> basis;
     long long iterations = 0;
     int refactorizations = 0;
+    long long basis_repairs = 0;                         // dependent columns swapped for unit columns
+    int restarts = 0;
+    int perturbations = 0;
+    long long pivot_mismatches = 0;                      // pivots rejected by the row/column consistency check                               // times the basic values were perturbed                                    // restarts from the crash basis after losing feasibility
     long long price_rowwise = 0, price_columnwise = 0;   // how each pivot row was formed
     double rho_density_sum = 0;                          // sum of nnz(rho) / m over pivot rows
     double time_factor = 0, time_solve = 0, time_pricing = 0, time_total = 0;
     std::string message;
+    // debug trace, 8 values per recorded pivot: iteration, phase (1/2), entering,
+    // leaving, step theta, pivot element, leaving value x_B[r], Bland active (0/1)
+    std::vector<double> trace;
 };
 
 SimplexResult solve_simplex(int m, int n,

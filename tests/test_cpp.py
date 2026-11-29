@@ -62,9 +62,9 @@ def test_textbook(name, expected):
 @pytest.mark.parametrize("n", [3, 6, 9])
 def test_klee_minty_same_pivots_as_python(n):
     lp = instances.klee_minty(n)
-    res = solve(lp, "cpp", pricing="dantzig")
+    res = solve(lp, "cpp", pricing="dantzig", scale=False)
     assert res.objective == pytest.approx(5.0**n, rel=1e-10)
-    assert res.iterations == 2**n - 1 == solve(lp, "simplex").iterations
+    assert res.iterations == 2**n - 1 == solve(lp, "simplex", scale=False).iterations
 
 
 @pytest.mark.parametrize("n", [6, 9, 12])
@@ -181,3 +181,40 @@ def test_sparse_input_and_stats():
     assert res.objective == pytest.approx(solve(lp, "highs").objective, rel=1e-8)
     stats = res.raw.stats
     assert stats["refactorizations"] >= 1 and stats["time_total"] > 0
+
+
+# ------------------------------------------------- degeneracy and diagnostics
+
+def _degenerate_lp(seed=0, m=150, n=30):
+    """Many constraints tight at the origin (b = 0) plus a few real ones: a highly
+    degenerate vertex where zero-length pivots pile up."""
+    rng = np.random.default_rng(seed)
+    A = rng.normal(size=(m, n))
+    b = np.zeros(m)
+    b[:10] = rng.uniform(1, 2, 10)
+    c = -rng.uniform(0.1, 1.0, n)
+    return LinearProgram(c, A, b, bounds=(0, 1))
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_perturbation_breaks_degenerate_stalls(seed):
+    lp = _degenerate_lp(seed)
+    ref = solve(lp, "highs").objective
+    res = solve(lp, "cpp", bland_after=3)          # perturb after 3 zero-length pivots
+    assert res.status is Status.OPTIMAL, res.message
+    assert res.objective == pytest.approx(ref, rel=1e-8, abs=1e-8)
+    assert res.raw.stats["perturbations"] >= 1
+    assert lp.violation(res.x) <= 1e-9              # the perturbation is removed again
+
+
+def test_pivot_trace():
+    from lpcore import _cpp
+    from lpcore.cpp import _csc
+    sf = instances.klee_minty(4).to_standard_form()
+    A = _csc(sf.A)
+    out = _cpp.simplex(A.shape[0], A.shape[1], A.indptr.astype(np.int32), A.indices.astype(np.int32), A.data,
+                       sf.b, sf.c, pricing="dantzig", trace_from=0, trace_count=5)
+    trace = out["trace"].reshape(-1, 8)
+    assert trace.shape == (5, 8)
+    assert np.array_equal(trace[:, 0], np.arange(5))   # iteration numbers
+    assert np.all(trace[:, 5] > 0)                     # positive pivot elements

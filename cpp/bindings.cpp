@@ -32,7 +32,7 @@ py::dict simplex(int m, int n,
                  py::array_t<double, py::array::c_style | py::array::forcecast> b,
                  py::array_t<double, py::array::c_style | py::array::forcecast> c,
                  const std::string& pricing, const std::string& price, double tol, double feas_tol,
-                 long long max_iter, int refactor_every, int bland_after) {
+                 long long max_iter, int refactor_every, int bland_after, long long trace_from, int trace_count) {
     SimplexOptions opt;
     if (price == "auto") opt.price_mode = lpcore::PriceMode::Auto;
     else if (price == "column") opt.price_mode = lpcore::PriceMode::Column;
@@ -47,6 +47,8 @@ py::dict simplex(int m, int n,
     opt.max_iter = max_iter;
     opt.refactor_every = refactor_every;
     opt.bland_after = bland_after;
+    opt.trace_from = trace_from;
+    opt.trace_count = trace_count;
     auto vAp = to_vec(Ap), vAi = to_vec(Ai);
     auto vAx = to_vec(Ax), vb = to_vec(b), vc = to_vec(c);
     SimplexResult r;
@@ -63,6 +65,10 @@ py::dict simplex(int m, int n,
     out["basis"] = to_array(r.basis);
     out["iterations"] = r.iterations;
     out["refactorizations"] = r.refactorizations;
+    out["basis_repairs"] = r.basis_repairs;
+    out["restarts"] = r.restarts;
+    out["perturbations"] = r.perturbations;
+    out["pivot_mismatches"] = r.pivot_mismatches;
     out["price_rowwise"] = r.price_rowwise;
     out["price_columnwise"] = r.price_columnwise;
     const long long prices = r.price_rowwise + r.price_columnwise;
@@ -72,6 +78,7 @@ py::dict simplex(int m, int n,
     out["time_pricing"] = r.time_pricing;
     out["time_total"] = r.time_total;
     out["message"] = r.message;
+    out["trace"] = to_array(r.trace);
     return out;
 }
 
@@ -102,6 +109,6 @@ PYBIND11_MODULE(_cpp, mod) {
             py::arg("b"), py::arg("c"), py::arg("pricing") = "devex", py::arg("price") = "auto",
             py::arg("tol") = 1e-9,
             py::arg("feas_tol") = 1e-7, py::arg("max_iter") = -1, py::arg("refactor_every") = 50,
-            py::arg("bland_after") = 50);
+            py::arg("bland_after") = 50, py::arg("trace_from") = -1, py::arg("trace_count") = 0);
     mod.def("lu_solve", &lu_solve, py::arg("m"), py::arg("Ap"), py::arg("Ai"), py::arg("Ax"), py::arg("rhs"));
 }

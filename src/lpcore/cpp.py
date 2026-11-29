@@ -87,7 +87,8 @@ def cpp_simplex(
         max_iter=-1 if max_iter is None else int(max_iter),
         refactor_every=refactor_every, bland_after=bland_after,
     )
-    stats = {k: out[k] for k in ("refactorizations", "time_factor", "time_solve", "time_pricing", "time_total",
+    stats = {k: out[k] for k in ("refactorizations", "basis_repairs", "restarts", "perturbations", "pivot_mismatches", "time_factor", "time_solve",
+                                 "time_pricing", "time_total",
                                  "price_rowwise", "price_columnwise", "avg_rho_density")}
     return StandardFormSolution(
         _STATUS[out["status"]],
