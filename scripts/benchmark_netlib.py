@@ -9,7 +9,7 @@ For every problem:
   1. Parser check: HiGHS reads the file with its own MPS reader, and the
      optimum must match HiGHS solving the LP produced by lpcore.read_mps.
   2. Each lpcore solver runs in its own process under a time limit:
-     cpp (C++ Devex), simplex (dense Python) and ipm (dense Python
+     cpp (C++, default algorithm: dual), cpp-dual / cpp-primal (C++ with that algorithm), simplex (dense Python) and ipm (dense Python
      Mehrotra). A solve counts as correct when its objective is within
      1e-6 (relative) of HiGHS's.
 
@@ -41,7 +41,10 @@ def _solve_worker(path: str, method: str, queue) -> None:
         model = read_mps(path)
         lp = model.to_linear_program()
         t0 = time.perf_counter()
-        res = solve(lp, method)
+        if method in ("cpp-dual", "cpp-primal"):
+            res = solve(lp, "cpp", algorithm=method[4:])
+        else:
+            res = solve(lp, method)
         secs = time.perf_counter() - t0
         obj = model.objective(res.x) if res.x is not None else None
         queue.put((res.status.value, obj, res.iterations, secs, res.message))
@@ -132,7 +135,7 @@ def main() -> None:
             continue
         line = f"[{k:2d}/{len(files)}] {name:<10} {ref['rows']:>6} x {ref['cols']:<6} parse {'ok' if ref['parse_ok'] else 'MISMATCH'}"
         for method in args.methods:
-            limit = args.time_limit if method == "cpp" else args.dense_time_limit
+            limit = args.time_limit if method.startswith("cpp") else args.dense_time_limit
             status, obj, it, secs, msg = run_with_limit(path, method, limit)
             correct = (status == "optimal" and obj is not None and ref["ref_obj"] is not None
                        and abs(obj - ref["ref_obj"]) <= REL_TOL * max(1.0, abs(ref["ref_obj"])))

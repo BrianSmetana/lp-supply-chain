@@ -33,9 +33,15 @@ enum class Pricing : int { Dantzig = 0, Bland = 1, Devex = 2 };
 //         one visit per column.
 enum class PriceMode : int { Auto = 0, Column = 1, Row = 2 };
 
+// Primal: two-phase primal simplex.
+// Dual:   dual simplex with dual steepest-edge pricing, cost perturbation and
+//         cost shifting, then a primal clean-up pass on the true costs.
+enum class Algorithm : int { Primal = 0, Dual = 1 };
+
 struct SimplexOptions {
     Pricing pricing = Pricing::Dantzig;   // all modes fall back to Bland after `bland_after` degenerate pivots
     PriceMode price_mode = PriceMode::Auto;
+    Algorithm algorithm = Algorithm::Primal;
     double tol = 1e-9;           // pricing / pivot tolerance
     double feas_tol = 1e-7;      // phase-1 infeasibility tolerance (relative to max |b|)
     long long max_iter = -1;     // -1: max(10000, 50 (m + n))
@@ -52,9 +58,13 @@ struct SimplexResult {
     long long iterations = 0;
     int refactorizations = 0;
     long long basis_repairs = 0;                         // dependent columns swapped for unit columns
-    int restarts = 0;
-    int perturbations = 0;
-    long long pivot_mismatches = 0;                      // pivots rejected by the row/column consistency check                               // times the basic values were perturbed                                    // restarts from the crash basis after losing feasibility
+    int restarts = 0;                                    // restarts from the crash basis after losing feasibility
+    int perturbations = 0;                               // times the basic values were perturbed
+    long long pivot_mismatches = 0;                      // pivots rejected by the row/column consistency check
+    int pricing_fallbacks = 0;                           // switches from Devex to Dantzig after repeated mismatches
+    long long dual_iterations = 0;                       // pivots made by the dual simplex (included in iterations)
+    long long cost_shifts = 0;                           // costs shifted to keep the dual simplex dual feasible
+    bool dual_fallback = false;                          // the dual simplex gave up and the primal started over
     long long price_rowwise = 0, price_columnwise = 0;   // how each pivot row was formed
     double rho_density_sum = 0;                          // sum of nnz(rho) / m over pivot rows
     double time_factor = 0, time_solve = 0, time_pricing = 0, time_total = 0;

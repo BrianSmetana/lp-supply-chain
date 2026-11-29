@@ -62,6 +62,7 @@ def cpp_simplex(
     max_iter: int | None = None,
     refactor_every: int = 50,
     bland_after: int = 50,
+    algorithm: str = "dual",
 ) -> StandardFormSolution:
     """Solve min c'x s.t. Ax = b, x >= 0 with the C++ sparse revised simplex.
 
@@ -72,12 +73,19 @@ def cpp_simplex(
     A, touching only rows where e_r'B^-1 is nonzero), "column" (one dot
     product per column) or "auto" (per iteration, whichever touches fewer
     matrix entries).
+    algorithm: "dual" (default; dual simplex
+    with dual steepest-edge pricing and cost shifting, finished by a primal
+    clean-up pass on the true costs; ``pricing`` applies to that pass; falls
+    back to a fresh primal solve after a numerical failure) or "primal"
+    (two-phase primal simplex).
     """
     _require()
     if pricing not in ("dantzig", "bland", "devex"):
         raise ValueError("pricing must be 'dantzig', 'bland' or 'devex'")
     if price not in ("auto", "column", "row"):
         raise ValueError("price must be 'auto', 'column' or 'row'")
+    if algorithm not in ("primal", "dual"):
+        raise ValueError("algorithm must be 'primal' or 'dual'")
     A = _csc(A)
     m, n = A.shape
     out = _cpp.simplex(
@@ -85,9 +93,10 @@ def cpp_simplex(
         np.asarray(b, dtype=float), np.asarray(c, dtype=float),
         pricing=pricing, price=price, tol=tol, feas_tol=feas_tol,
         max_iter=-1 if max_iter is None else int(max_iter),
-        refactor_every=refactor_every, bland_after=bland_after,
+        refactor_every=refactor_every, bland_after=bland_after, algorithm=algorithm,
     )
-    stats = {k: out[k] for k in ("refactorizations", "basis_repairs", "restarts", "perturbations", "pivot_mismatches", "time_factor", "time_solve",
+    stats = {k: out[k] for k in ("refactorizations", "basis_repairs", "restarts", "perturbations", "pivot_mismatches", "pricing_fallbacks",
+                                 "dual_iterations", "cost_shifts", "dual_fallback", "time_factor", "time_solve",
                                  "time_pricing", "time_total",
                                  "price_rowwise", "price_columnwise", "avg_rho_density")}
     return StandardFormSolution(

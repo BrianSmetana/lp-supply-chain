@@ -31,7 +31,7 @@ folder.
 | **Forecasting** | A global quantile gradient-boosting model reaches 6.7 % WAPE against 9.3 % and 13.0 % for the baselines. A −3 % bias was diagnosed as a growth-regime shift; three fixes were tested on separate validation origins and honestly rejected. |
 | **Stochastic plan** | Lowest *out-of-sample* expected cost ($9.998 M vs $10.034 M for the mean-demand plan), 95th-percentile cost down by $77 k, and fill rate 99.1 %. The value of the stochastic solution grows to 4.7 % of cost as lost sales get pricier. |
 | **Decomposition** | Multi-cut L-shaped method with level-bundle stabilisation: **41 iterations instead of 143**, matching the 90 k-variable extensive form to within 10⁻⁶. |
-| **Netlib** | The MPS reader matches HiGHS's own parser on **all 91** Netlib LPs. After adding scaling, a Harris ratio test, basis repair, perturbation against degenerate stalling and a final feasibility check, the C++ simplex solves **88 of 91** (up from 73). It never returns a wrong optimum, and runs at 2.7× HiGHS's time. |
+| **Netlib** | The MPS reader matches HiGHS's own parser on **all 91** Netlib LPs. After adding scaling, a Harris ratio test, basis repair, perturbation against degenerate stalling, a Dantzig fallback and a final feasibility check, the C++ simplex solved 90 of 91 (up from 73). A dual simplex and a fill-reducing LU ordering then brought it to **91 of 91**. It never returns a wrong optimum, and runs at 2.4× HiGHS's time (geometric mean). |
 | **Business insight** | Shadow prices show Reno capacity worth about $0.50 per unit, because West Coast demand exceeds the nearest plant, while other plants are worth about $0. |
 
 ```mermaid
@@ -67,8 +67,9 @@ flowchart LR
 | 4 | Sparse C++ simplex (LU, Devex, row-wise PRICE) via pybind11, benchmarks | **done** |
 | 5 | Math write-up, figures, interactive demo, CI | **done** |
 | – | MPS reader and writer, command-line solver, Netlib benchmark | **done** |
-| – | Netlib robustness: scaling, Harris ratio test, basis repair, perturbation, final feasibility check | **done** |
-| – | Possible extensions: presolve, dual simplex, homogeneous self-dual IPM, MILP facility location | open |
+| – | Netlib robustness: scaling, Harris ratio test, basis repair, perturbation, Dantzig fallback, final feasibility check | **done** |
+| – | Dual simplex (dual steepest edge, cost shifting, primal clean-up) and fill-reducing LU ordering: 91/91 Netlib | **done** |
+| – | Possible extensions: bounded dual simplex, presolve, hypersparse solves, homogeneous self-dual IPM, MILP facility location | open |
 
 ## Quick start
 
@@ -440,9 +441,15 @@ structures are rebuilt for sparsity, with no numerical libraries:
 
 * **Sparse LU of the basis**, written from scratch (`sparse_lu.hpp`). It is
   left-looking (Gilbert–Peierls) with a depth-first search for the nonzero
-  pattern of each sparse triangular solve, partial pivoting, and columns
-  ordered by nonzero count, so the unit columns of a typical basis cause no
-  fill. The structure follows Davis's CSparse.
+  pattern of each sparse triangular solve; the structure follows Davis's
+  CSparse. A symbolic pass first peels off the triangular part of the basis
+  (column singletons, then row singletons, repeatedly; Suhl & Suhl, 1990),
+  which factors with no fill at all. The remaining "bump" is factored with
+  threshold partial pivoting (any row within 10× of the largest entry is
+  acceptable) and, among acceptable rows, the one with the fewest bump
+  nonzeros. On a late `dfl001` basis this cut the factors from 1.44 M to
+  134 k nonzeros (SuperLU with COLAMD: 661 k) and factor + solve time from
+  424 ms to 14 ms.
 * **Product-form (eta) updates** between refactorisations, which happen every
   50 pivots. FTRAN applies the etas after the LU solves; BTRAN applies them
   before, in reverse.
@@ -463,11 +470,26 @@ structures are rebuilt for sparsity, with no numerical libraries:
   per column. On these models ρ averages 24–28 % nonzero, because the
   first-stage variables link every scenario block, so row-wise wins on every
   iteration but the saving is moderate.
+* **Dual simplex** (`algorithm="dual"`, the default since the Netlib work
+  below). It keeps the reduced costs d ≥ 0 and drives out primal
+  infeasibilities: the leaving row maximises infeasibility² / w_r with **dual
+  steepest-edge** weights w_r = ‖e_rᵀB⁻¹‖² (updated exactly with one extra
+  FTRAN per pivot), the entering column comes from a Harris two-pass **dual
+  ratio test**, and the reduced costs are updated from the pivot row.
+  Artificials are treated as variables fixed at 0, so a positive artificial is
+  just another infeasibility. It starts from a basis of zero-cost slacks and
+  artificials (y = 0, d = c), perturbs the costs slightly against dual
+  degeneracy, and **shifts** any cost whose reduced cost turns negative. The
+  primal simplex then finishes on the true costs from the dual's (primal
+  feasible) basis. Should that path fail numerically, the problem is solved
+  again by a fresh primal run, so the dual option is never less reliable than
+  the primal.
 * **Python bindings** through pybind11, built by scikit-build-core. The GIL is
   released during the solve, and the solver reports timings for pricing,
   FTRAN/BTRAN and factorisation, with no time counted twice.
 
-**Benchmark** (`scripts/benchmark_cpp.py`). The instances are the M5 plan LP
+**Benchmark** (`scripts/benchmark_cpp.py`), measured with the primal simplex
+before the dual simplex and the new LU ordering were added. The instances are the M5 plan LP
 and two-stage extensive forms with S scenarios. Every solver reaches the same
 objective, to within 2 × 10⁻¹⁶ relative.
 
@@ -513,8 +535,8 @@ The Python simplex is only run where its dense matrices fit in memory.
    cost as pricing.
 2. **Sparse ratio test and updates,** iterating over the nonzeros of the
    FTRAN result instead of all m rows.
-3. **A dual simplex with bounded variables,** so upper bounds no longer
-   become extra rows. This would also close the iteration gap.
+3. **Bounded variables in the dual simplex,** so upper bounds no longer
+   become extra rows.
 
 ## Netlib benchmark (`scripts/benchmark_netlib.py`)
 
@@ -535,16 +557,16 @@ version of the same problem on all **91 of 91** problems. This includes
 
 | solver | correct | first run | wrong optimum | time limit | iteration limit | numerical or other | time vs HiGHS (geometric mean, on its correct solves) |
 |---|---|---|---|---|---|---|---|
-| **C++ simplex (Devex)** | **88 / 91** | 73 | **0** | 3 | 0 | 0 | 2.7× |
+| **C++ dual simplex** (default) | **91 / 91** | – | **0** | 0 | 0 | 0 | 2.4× |
+| C++ primal simplex (Devex) | 90 / 91 | 73 | **0** | 1 | 0 | 0 | 2.6× |
 | Python simplex (dense) | 62 / 91 | 60 | 0 | 20 | 0 | 9 | 147× |
 | Python Mehrotra IPM (dense) | 50 / 91 | 39 | 3* | 9 | 0 | 29 | 73× |
 
 \* All three are flagged "converged to reduced accuracy": they are off by
 6–8 × 10⁻⁶, outside the 10⁻⁶ bar. The first run had seven such cases.
 
-Together the three lpcore solvers now solve **88 of 91** problems, up from 78.
-The C++ simplex alone solves all 88; only `dfl001`, `pilot` and `woodw`, all
-on the 300 s time limit, remain.
+The C++ dual simplex solves **all 91**. The primal alone solves 90; only
+`dfl001` remains on its 300 s time limit.
 
 ### Robustness work, measured
 
@@ -600,6 +622,14 @@ Two final changes:
   from both the column (FTRAN) and the row (BTRAN). If they disagree, the
   solver refactorises and redoes the iteration instead of pivoting on a stale
   element.
+* **Dantzig fallback with a clean restart** (C++). On a few badly conditioned
+  models (`woodw`, `pilot`) the two pivot values keep disagreeing even right
+  after refactorisation. After 25 such mismatches the solve switches to
+  Dantzig pricing, which recomputes reduced costs from fresh duals, and
+  restarts from the crash basis, unperturbed. The restart matters: by the
+  time of the switch, Devex has usually steered into bases that need repair
+  at every refactorisation. Switching without restarting still failed on
+  `woodw`, with 629 repairs.
 
 Former failures that now solve:
 
@@ -611,34 +641,72 @@ Former failures that now solve:
 | `modszk1` | 115,450 pivots (limit) | 983 pivots |
 | `d6cube` | 330 k pivots (limit) | 15,910 pivots, 3.8 s |
 
-`greenbea` and `scsd8` now solve as well.
+`greenbea` and `scsd8` now solve as well. The fallback recovers `woodw`
+(0.8 s) and `pilot` (56 s).
 
-Final results for the C++ simplex:
+Results for the primal simplex at that stage (before the dual simplex and the new LU ordering):
 
-* **Solved:** 88 of 91, against 73 in the first run.
+* **Solved:** 90 of 91, against 73 in the first run.
 * **Wrong answers:** none.
-* **Speed:** 2.7× HiGHS on its correct solves (geometric mean), faster than
-  the first run's 2.9× despite solving 15 more problems. The slowest solve is
-  `pilot87` (37 s).
-* **Still failing:** `dfl001` (the largest model) and `pilot` hit the 300 s
-  limit. On `woodw` the pivots computed by FTRAN and BTRAN keep disagreeing
-  even right after refactorisation, so the consistency check keeps sending
-  the solver back to refactorise. It solves in 0.4 s with Dantzig pricing
-  but not with Devex.
+* **Speed:** 3.0× HiGHS on its correct solves (geometric mean). The median
+  solve takes 0.03 s and the slowest, `pilot`, 56 s.
+* **Still failing:** `dfl001`, the largest model (6,071 × 12,230), hits the
+  300 s limit. A trace shows it is not stalling and is numerically healthy:
+  no repairs, no pivot mismatches, healthy pivot sizes, and 22–41 %
+  zero-length pivots. Phase-1 infeasibility falls steadily, from 17,420 to
+  94 over 20,000 pivots, but at 2.1 ms per pivot it is simply too slow, and
+  56 % of the time goes to LU factorisation. Refactorising less often makes
+  pivots about 25 % cheaper but slows phase-1 progress.
+
+### Dual simplex and LU ordering: 91 of 91
+
+`dfl001` was the last failure, so a dual simplex (described under the C++
+solver above) was added. Three findings along the way:
+
+* **The starting basis matters for the dual.** From the primal's crash basis,
+  which uses costly singleton columns, 5,266 of 12,230 reduced costs started
+  negative and had to be shifted, so the dual was effectively solving a
+  different problem. Starting from zero-cost slacks and artificials instead
+  (y = 0, d = c ≥ 0) needed 14 shifts.
+* **The LU was the real bottleneck,** for primal and dual alike. As the basis
+  filled with structural columns, pivots slowed from 0.2 ms to 6.6 ms, with
+  64 % of the time in factorisation and 83× fill. The triangular presort and
+  sparsity-aware threshold pivoting cut 20,000 dual pivots on `dfl001` from
+  132 s to 20 s. The primal benefits too: `pilot` went from 56 s to 11 s.
+* **Two safety checks were needed before the dual could be trusted.** The
+  first full run returned three wrong optima (`ganges`, `modszk1`,
+  `80bau3b`). The cause was the primal's round-off clip, which zeroes basic
+  values above −10⁻⁷(1 + max|x_B|): with basic values near 10⁵ that erased
+  genuine dual infeasibilities of 10⁻², so the "optimal" points violated
+  Ax = b by up to 0.12. Clipping is now off while the dual runs. Then the
+  primal clean-up on scaled `pilot` reported a false "unbounded" after basis
+  repairs, so every unboundedness ray is now verified (A·ray ≈ 0, ray ≥ 0,
+  cᵀray < 0) before it is reported, and a failed dual path falls back to a
+  fresh primal solve.
+
+| | primal (Devex) | **dual** | HiGHS |
+|---|---|---|---|
+| correct | 90 / 91 | **91 / 91** | 91 / 91 |
+| `dfl001` | time limit (300 s) | **26 s** | 6.9 s |
+| total time, 91 problems | 373 s | **119 s** | – |
+| median solve | 0.027 s | 0.022 s | – |
+| geometric mean vs HiGHS | 2.6× | **2.4×** | 1× |
+
+The dual is faster on 51 of the 90 problems both solve. Its slowest are
+`pilot87` (35 s) and `pilot` (20 s, after falling back to the primal), and it
+loses clearly on `maros-r7` (12.8 s against the primal's 0.9 s).
 
 **Still missing:**
 
+* bounded variables in the dual simplex (upper bounds still become rows);
+* hypersparse FTRAN/BTRAN and a sparse ratio test;
 * a presolve;
-* a dual simplex, which is what HiGHS uses here and the likely route to
-  `dfl001` and `pilot`;
-* falling back to Dantzig pricing when Devex keeps failing the pivot
-  consistency check, which would fix `woodw`;
 * a homogeneous self-dual IPM, which would give genuine infeasibility
   certificates instead of heuristics.
 
 ## Testing
 
-259 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
+300 tests, run in CI on Ubuntu and Windows with Python 3.12 and 3.13. They
 cover:
 
 * **Every solver:** textbook problems with known answers (Wyndor Glass,

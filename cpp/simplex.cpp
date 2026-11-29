@@ -70,6 +70,7 @@ public:
     }
 
     void set_basis(std::vector<int> basis) {
+        if (start_basis_.empty()) start_basis_ = basis;   // remember the crash basis
         basis_ = std::move(basis);
         pos_.assign(n_total(), -1);
         for (int r = 0; r < m_; ++r) pos_[basis_[r]] = r;
@@ -108,7 +109,12 @@ public:
         return false;
     }
 
+    // Round-off guard for the primal simplex, whose basic values should never
+    // be negative. Disabled while the dual simplex runs: there, negative basic
+    // values are the primal infeasibilities it is working on, and zeroing them
+    // would make x_B inconsistent with B^-1 b.
     void clip() {
+        if (no_clip_) return;
         double mx = 0.0;
         for (double v : xB_) mx = std::max(mx, std::fabs(v));
         const double lim = -1e-7 * (1.0 + mx);
@@ -157,10 +163,12 @@ public:
         return s;
     }
 
-    bool pivot(int r, int q, const std::vector<double>& d) {
-        // The Harris ratio test can pick a row whose value is a hair below zero;
-        // never step backwards.
-        const double theta = std::max(xB_[r], 0.0) / d[r];
+    // Column q enters at basis position r (d = B^-1 a_q). The primal simplex
+    // clamps the step at 0: its Harris test can pick a row a hair below zero,
+    // and it must never step backwards. The dual simplex passes clamp = false:
+    // its leaving row is infeasible by construction and the step is exact.
+    bool pivot(int r, int q, const std::vector<double>& d, bool clamp = true) {
+        const double theta = (clamp ? std::max(xB_[r], 0.0) : xB_[r]) / d[r];
         for (int i = 0; i < m_; ++i) xB_[i] -= theta * d[i];
         xB_[r] = theta;
         lu_.add_eta(r, d);
@@ -179,7 +187,7 @@ public:
         const int N = n_total();
         std::vector<double> opt_tol(N);
         for (int j = 0; j < N; ++j) opt_tol[j] = opt_.tol * (1.0 + std::fabs(cost[j]));
-        const bool devex = opt_.pricing == Pricing::Devex;
+        bool devex = opt_.pricing == Pricing::Devex && !devex_off_;
         int streak = 0;
         std::vector<double> d(m_), rho(m_);
         // Devex keeps reduced costs up to date from the pivot row; refresh them
@@ -254,9 +262,28 @@ public:
             }
             bool stale = false;   // Devex reduced costs were not updated for this pivot
             if (devex && !update_devex(r, q, d, rho, allowed)) {
-                // Inconsistent pivot: refactorise and redo the iteration. With fresh
-                // factors (no etas) there is nothing better to do than go ahead, then
-                // recompute the reduced costs exactly.
+                // Inconsistent pivot. If this keeps happening, the model is too badly
+                // conditioned for Devex's updated reduced costs: switch the rest of the
+                // solve to Dantzig pricing, which recomputes them from fresh duals.
+                if (++mismatches_ >= kMismatchLimit) {
+                    devex = false;
+                    devex_off_ = true;
+                    res_.pricing_fallbacks++;
+                    // By now Devex has usually steered into badly conditioned bases
+                    // (repairs at every refactorisation), so start again cleanly from
+                    // the crash basis, unperturbed, with Dantzig pricing. If this is
+                    // phase 2, the driver sends any positive artificials back
+                    // through phase 1.
+                    b_ = b_orig_;
+                    perturbed_ = false;
+                    set_basis(start_basis_);
+                    if (!refactor()) return Status::NumericalError;
+                    streak = 0;
+                    continue;
+                }
+                // Otherwise refactorise and redo the iteration. With fresh factors (no
+                // etas) there is nothing better to do than go ahead, then recompute the
+                // reduced costs exactly.
                 if (lu_.n_etas() > 0) {
                     if (!refactor()) return Status::NumericalError;
                     const PricingTimer timer(res_);
@@ -375,6 +402,41 @@ public:
 
     bool perturbed() const { return perturbed_; }
 
+    // Check an unboundedness certificate before it is reported: the ray must
+    // satisfy A ray = 0 and ray >= 0 (relative to its size and A's entries) and
+    // strictly improve the objective. The ray lives in structural space, so a
+    // basic artificial that moves along it - possible after basis repairs -
+    // shows up here as A ray != 0.
+    bool ray_ok(const std::vector<double>& c) const {
+        const std::vector<double>& ray = res_.ray;
+        if (static_cast<int>(ray.size()) != n_) return false;
+        double rmax = 0.0, amax = 0.0, cmax = 0.0, cr = 0.0;
+        for (int j = 0; j < n_; ++j) {
+            rmax = std::max(rmax, std::fabs(ray[j]));
+            cmax = std::max(cmax, std::fabs(c[j]));
+            cr += c[j] * ray[j];
+        }
+        for (double v : Ax_) amax = std::max(amax, std::fabs(v));
+        if (rmax == 0.0) return false;
+        std::vector<double> r(m_, 0.0);
+        for (int j = 0; j < n_; ++j) {
+            if (ray[j] < -1e-9 * rmax) return false;
+            if (ray[j] == 0.0) continue;
+            for (int p = Ap_[j]; p < Ap_[j + 1]; ++p) r[Ai_[p]] += Ax_[p] * ray[j];
+        }
+        for (double v : r)
+            if (std::fabs(v) > 1e-7 * amax * rmax) return false;
+        return cr < -1e-9 * cmax * rmax;
+    }
+
+    // Back to the crash basis without the conservative settings of reset().
+    bool restore(const std::vector<int>& start) {
+        b_ = b_orig_;
+        perturbed_ = false;
+        set_basis(start);
+        return refactor();
+    }
+
     // Return to the starting (crash) basis after losing primal feasibility, and
     // continue more conservatively so the restart doesn't retrace the same path:
     // a 100x larger relative pivot tolerance and more frequent refactorisation.
@@ -489,6 +551,229 @@ public:
         return true;
     }
 
+    // ------------------------------------------------------------ dual simplex
+    //
+    // Works on the same standard form and basis as the primal, with these
+    // conventions:
+    //   * structural variables have bounds [0, inf); artificials are fixed at 0,
+    //     so a positive artificial is a primal infeasibility like a negative
+    //     structural, and artificials never enter;
+    //   * every nonbasic variable sits at 0, so x_B = B^-1 b throughout;
+    //   * the dual simplex keeps reduced costs d_j >= 0 (dual feasibility) and
+    //     drives out primal infeasibilities. When none remain, the basis is
+    //     optimal for the working costs.
+    // Working costs = original costs + a tiny random perturbation (against dual
+    // degeneracy) + shifts that make any negative reduced cost slightly
+    // positive. The driver then restores the original costs and lets the
+    // primal simplex finish: its basis is already primal feasible.
+
+    // Pivot row alpha_r = rho' A over nonbasic structural columns, row-wise or
+    // column-wise as in update_devex. Results: touched_ (columns) and row_val_.
+    void dual_pivot_row(const std::vector<double>& rho) {
+        const PricingTimer timer(res_);
+        const int N = n_total();
+        if (static_cast<int>(row_mark_.size()) < N) {
+            row_mark_.assign(N, 0);
+            row_val_.assign(N, 0.0);
+        }
+        ++row_stamp_;
+        touched_.clear();
+        long long row_work = 0;
+        rho_nz_.clear();
+        for (int i = 0; i < m_; ++i) {
+            if (rho[i] != 0.0) {
+                rho_nz_.push_back(i);
+                row_work += Rp_[i + 1] - Rp_[i];
+            }
+        }
+        res_.rho_density_sum += static_cast<double>(rho_nz_.size()) / m_;
+        const long long col_work = static_cast<long long>(Ai_.size()) + n_;
+        const bool rowwise = opt_.price_mode == PriceMode::Row ||
+                             (opt_.price_mode == PriceMode::Auto && row_work < col_work);
+        if (rowwise) {
+            res_.price_rowwise++;
+            for (int i : rho_nz_) {
+                const double ri = rho[i];
+                for (int p = Rp_[i]; p < Rp_[i + 1]; ++p) {
+                    const int j = Rj_[p];
+                    if (row_mark_[j] != row_stamp_) {
+                        row_mark_[j] = row_stamp_;
+                        row_val_[j] = 0.0;
+                        touched_.push_back(j);
+                    }
+                    row_val_[j] += ri * Rx_[p];
+                }
+            }
+        } else {
+            res_.price_columnwise++;
+            for (int j = 0; j < n_; ++j) {
+                if (pos_[j] >= 0) continue;
+                const double v = dot_col(j, rho);
+                if (v == 0.0) continue;
+                row_mark_[j] = row_stamp_;
+                row_val_[j] = v;
+                touched_.push_back(j);
+            }
+        }
+    }
+
+    // Exact dual steepest-edge weights ||e_r' B^-1||^2 where cheap: a basis
+    // column with a single entry a contributes 1/a^2 (exact when the basis is a
+    // permuted diagonal, as the crash basis is). Otherwise 1.
+    void init_dse_weights() {
+        dse_.assign(m_, 1.0);
+        for (int k = 0; k < m_; ++k) {
+            const SparseCol a = col(basis_[k]);
+            if (a.nnz == 1 && a.val[0] != 0.0) dse_[k] = 1.0 / (a.val[0] * a.val[0]);
+        }
+    }
+
+    // Keep the working costs dual feasible: shift any column whose reduced cost
+    // fell below -tol so that it becomes slightly positive.
+    void shift_costs(std::vector<double>& cost, double dtol) {
+        for (int j = 0; j < n_; ++j) {
+            if (pos_[j] >= 0 || dj_[j] >= -dtol) continue;
+            const double delta = -dj_[j] + dtol * (1.0 + std::fabs(cost[j]));
+            cost[j] += delta;
+            dj_[j] += delta;
+            res_.cost_shifts++;
+        }
+    }
+
+    Status run_dual(const std::vector<double>& cost_in, long long budget) {
+        struct NoClip {
+            bool& flag;
+            explicit NoClip(bool& f) : flag(f) { flag = true; }
+            ~NoClip() { flag = false; }
+        } no_clip(no_clip_);
+        const int N = n_total();
+        const double ptol = 1e-7;      // primal feasibility tolerance (scaled problem)
+        const double dtol = 1e-7;      // dual feasibility tolerance
+        std::vector<char> allowed(N, 0);
+        std::fill(allowed.begin(), allowed.begin() + n_, 1);   // artificials are fixed at 0
+        std::vector<double> cost = cost_in;
+        {
+            std::mt19937 rng(777);
+            std::uniform_real_distribution<double> unif(0.0, 1.0);
+            for (int j = 0; j < n_; ++j) cost[j] += 1e-7 * (1.0 + std::fabs(cost[j])) * (1.0 + unif(rng));
+        }
+        std::vector<double> rho(m_), alpha(m_), tau(m_);
+        init_dse_weights();
+        recompute_reduced_costs(cost, allowed);
+        shift_costs(cost, dtol);
+        bool retried = false;
+        long long repairs_seen = res_.basis_repairs;
+
+        auto refresh = [&]() {          // after a refactorisation
+            if (res_.basis_repairs != repairs_seen) {   // repaired positions have stale weights
+                std::fill(dse_.begin(), dse_.end(), 1.0);
+                repairs_seen = res_.basis_repairs;
+            }
+            recompute_reduced_costs(cost, allowed);
+            shift_costs(cost, dtol);
+        };
+
+        while (true) {
+            // CHUZR: the most infeasible basic variable, weighted by DSE.
+            int r = -1;
+            bool to_upper = false;
+            double best = 0.0;
+            for (int i = 0; i < m_; ++i) {
+                double infeas = 0.0;
+                bool up = false;
+                if (xB_[i] < -ptol) infeas = -xB_[i];
+                else if (basis_[i] >= n_ && xB_[i] > ptol) { infeas = xB_[i]; up = true; }
+                if (infeas == 0.0) continue;
+                const double score = infeas * infeas / dse_[i];
+                if (score > best) { best = score; r = i; to_upper = up; }
+            }
+            if (r < 0) return Status::Optimal;
+            if (budget <= 0) return Status::IterationLimit;
+
+            // BTRAN for row r of B^-1, and refresh its DSE weight exactly.
+            std::fill(rho.begin(), rho.end(), 0.0);
+            rho[r] = 1.0;
+            timed_btran(rho);
+            double rr = 0.0;
+            for (double v : rho) rr += v * v;
+            dse_[r] = std::max(rr, 1e-12);
+
+            // PRICE: pivot row. CHUZC: Harris two-pass dual ratio test.
+            // Leaving to its lower bound (x_r < 0) needs alpha_rj < 0; an
+            // artificial leaving to its upper bound 0 (x_r > 0) needs alpha_rj > 0.
+            dual_pivot_row(rho);
+            const double sgn = to_upper ? 1.0 : -1.0;
+            double tmax = 0.0;
+            for (int j : touched_)
+                if (pos_[j] < 0) tmax = std::max(tmax, sgn * row_val_[j]);
+            const double piv_tol = std::max(1e-9, 1e-7 * tmax);
+            double theta_max = std::numeric_limits<double>::infinity();
+            for (int j : touched_) {
+                if (pos_[j] >= 0) continue;
+                const double t = sgn * row_val_[j];
+                if (t > piv_tol) theta_max = std::min(theta_max, std::max(dj_[j] + dtol, 0.0) / t);
+            }
+            int q = -1;
+            for (int j : touched_) {
+                if (pos_[j] >= 0) continue;
+                const double t = sgn * row_val_[j];
+                if (t <= piv_tol || dj_[j] / t > theta_max) continue;
+                if (q < 0 || t > sgn * row_val_[q]) q = j;
+            }
+            if (q < 0) {
+                if (lu_.n_etas() > 0 && !retried) {      // rule out stale factors first
+                    retried = true;
+                    if (!refactor()) return Status::NumericalError;
+                    refresh();
+                    continue;
+                }
+                res_.message = "dual ray found: no column can repair row infeasibility";
+                return Status::Infeasible;
+            }
+            const double t_q = sgn * row_val_[q];
+
+            // FTRAN the entering column; check the pivot against the row's value.
+            column_ftran(q, alpha);
+            if (std::fabs(alpha[r] - row_val_[q]) > 1e-7 * (1.0 + std::fabs(alpha[r]))) {
+                res_.pivot_mismatches++;
+                if (lu_.n_etas() > 0) {
+                    if (!refactor()) return Status::NumericalError;
+                    refresh();
+                    continue;
+                }
+            }
+            retried = false;
+
+            // Update reduced costs along the pivot row.
+            const double theta_d = std::max(dj_[q], 0.0) / t_q;
+            for (int j : touched_) {
+                if (pos_[j] >= 0 || j == q) continue;
+                dj_[j] -= theta_d * sgn * row_val_[j];
+            }
+            const int leaving = basis_[r];
+
+            // Dual steepest-edge update (needs tau = B^-1 rho before the basis changes).
+            tau = rho;
+            timed_ftran(tau);
+            const double arq = alpha[r];
+            const double wr = dse_[r];
+            for (int i = 0; i < m_; ++i) {
+                if (i == r || alpha[i] == 0.0) continue;
+                const double ratio = alpha[i] / arq;
+                dse_[i] = std::max(dse_[i] + ratio * (ratio * wr - 2.0 * tau[i]), 1e-12);
+            }
+            dse_[r] = std::max(wr / (arq * arq), 1e-12);
+
+            if (!pivot(r, q, alpha, /*clamp=*/false)) return Status::NumericalError;
+            res_.iterations++;
+            res_.dual_iterations++;
+            budget--;
+            dj_[q] = 0.0;
+            if (leaving < n_) dj_[leaving] = theta_d;           // leaves at its lower bound
+            if (lu_.n_etas() == 0) refresh();                   // pivot() refactorised
+        }
+    }
+
     // Pivot zero-level artificials out of the basis where a structural column allows it.
     bool drive_out_artificials() {
         std::vector<double> rho(m_), d(m_);
@@ -533,6 +818,7 @@ private:
     std::vector<double> Rx_;
     std::vector<int> basis_, pos_;
     std::vector<double> xB_, dj_, weight_;
+    std::vector<double> dse_;                     // dual steepest-edge weights, by basis position
     std::vector<int> rho_nz_, touched_, row_mark_;
     std::vector<double> row_val_;
     int row_stamp_ = 0;
@@ -540,15 +826,18 @@ private:
     int refactor_every_ = 50;
     std::vector<double> b_orig_;   // right-hand side before any perturbation
     bool perturbed_ = false;
+    bool no_clip_ = false;                      // set while the dual simplex runs
+    static constexpr int kMismatchLimit = 25;   // pivot mismatches before falling back to Dantzig
+    int mismatches_ = 0;
+    bool devex_off_ = false;                    // set once the solve has fallen back to Dantzig
+    std::vector<int> start_basis_;              // the crash basis, for restarts
     SparseLU lu_;
 };
 
-}  // namespace
-
-SimplexResult solve_simplex(int m, int n,
-                            const std::vector<int>& Ap, const std::vector<int>& Ai, const std::vector<double>& Ax_in,
-                            const std::vector<double>& b_in, const std::vector<double>& c,
-                            const SimplexOptions& opt_in) {
+SimplexResult solve_once(int m, int n,
+                         const std::vector<int>& Ap, const std::vector<int>& Ai, const std::vector<double>& Ax_in,
+                         const std::vector<double>& b_in, const std::vector<double>& c,
+                         const SimplexOptions& opt_in) {
     const auto t_start = Clock::now();
     SimplexResult res;
     SimplexOptions opt = opt_in;
@@ -627,6 +916,35 @@ SimplexResult solve_simplex(int m, int n,
     // Nothing is reported optimal without passing the final primal check.
     const std::vector<int> start = basis;
     std::string last_problem;
+
+    // Dual simplex first, if asked: it ends (on perturbed and shifted costs)
+    // with a primal feasible basis, and the primal loop below, started from
+    // that basis with the true costs, removes the perturbation and shifts.
+    // Anything other than Optimal hands the problem to the primal from the
+    // crash basis; the primal's phase 1 is the authority on infeasibility.
+    if (opt.algorithm == Algorithm::Dual) {
+        // Start from a basis with zero-cost columns only: singleton slacks of
+        // cost 0 where there are any, fixed artificials elsewhere. Then y = 0
+        // and d = c, so only negative costs need shifting. (The primal crash
+        // basis can hold costly singletons, which make y nonzero and could
+        // leave thousands of reduced costs negative.)
+        std::vector<int> dual_start(m, -1);
+        for (int j = n - 1; j >= 0; --j) {
+            if (Ap[j + 1] - Ap[j] != 1 || c[j] != 0.0) continue;
+            const int r = Ai[Ap[j]];
+            if (dual_start[r] < 0 && Ax[Ap[j]] > 0) dual_start[r] = j;
+        }
+        for (int r = 0; r < m; ++r)
+            if (dual_start[r] < 0) dual_start[r] = n + r;
+        eng.set_basis(dual_start);
+        if (!eng.refactor()) return finish(Status::NumericalError, cost2, "singular starting basis");
+        const Status st = eng.run_dual(cost2, opt.max_iter);
+        if (st != Status::Optimal || !eng.primal_ok()) {
+            res.dual_fallback = true;
+            if (st == Status::IterationLimit) return finish(st, cost2, "stopped during the dual simplex");
+            if (!eng.restore(start)) return finish(Status::NumericalError, cost2, "refactorisation failed");
+        }
+    }
     for (int round = 0; round < 8; ++round) {
         if (!eng.primal_ok()) {
             last_problem = "a basis repair left the basis primal infeasible";
@@ -650,14 +968,53 @@ SimplexResult solve_simplex(int m, int n,
             if (!eng.remove_perturbation()) return finish(Status::NumericalError, cost2, "refactorisation failed");
             if (st == Status::Optimal) continue;
         }
-        if (st == Status::Unbounded && eng.primal_ok())
-            return finish(st, cost2, "found an improving ray with no blocking constraint");
+        if (st == Status::Unbounded && eng.primal_ok()) {
+            if (eng.ray_ok(c)) return finish(st, cost2, "found an improving ray with no blocking constraint");
+            last_problem = "an unboundedness ray failed verification";
+            res.ray.clear();
+            if (opt.algorithm == Algorithm::Dual)                  // solve_simplex reruns the primal afresh
+                return finish(Status::NumericalError, cost2, last_problem);
+            if (!eng.reset(start)) break;                          // retry conservatively
+            continue;
+        }
         if (st != Status::Optimal && st != Status::Unbounded) return finish(st, cost2, "");
         if (!eng.primal_ok()) continue;
         if (eng.objective(cost1) <= feas_limit) return finish(Status::Optimal, cost2, "");
     }
     return finish(Status::NumericalError, cost2,
                   last_problem.empty() ? "could not recover a primal feasible basis" : last_problem);
+}
+
+}  // namespace
+
+// The dual path never does worse than the primal: if it ends in a numerical
+// failure, the primal simplex solves the problem again from scratch (a fresh
+// engine, so none of the dual run's state carries over).
+SimplexResult solve_simplex(int m, int n,
+                            const std::vector<int>& Ap, const std::vector<int>& Ai, const std::vector<double>& Ax,
+                            const std::vector<double>& b, const std::vector<double>& c,
+                            const SimplexOptions& opt) {
+    SimplexResult first = solve_once(m, n, Ap, Ai, Ax, b, c, opt);
+    if (opt.algorithm != Algorithm::Dual || first.status != Status::NumericalError) return first;
+    SimplexOptions primal = opt;
+    primal.algorithm = Algorithm::Primal;
+    SimplexResult res = solve_once(m, n, Ap, Ai, Ax, b, c, primal);
+    res.dual_fallback = true;
+    res.dual_iterations = first.dual_iterations;
+    res.cost_shifts = first.cost_shifts;
+    res.iterations += first.iterations;
+    res.refactorizations += first.refactorizations;
+    res.basis_repairs += first.basis_repairs;
+    res.perturbations += first.perturbations;
+    res.pivot_mismatches += first.pivot_mismatches;
+    res.price_rowwise += first.price_rowwise;
+    res.price_columnwise += first.price_columnwise;
+    res.rho_density_sum += first.rho_density_sum;
+    res.time_factor += first.time_factor;
+    res.time_solve += first.time_solve;
+    res.time_pricing += first.time_pricing;
+    res.time_total += first.time_total;
+    return res;
 }
 
 }  // namespace lpcore

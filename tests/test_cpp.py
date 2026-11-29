@@ -47,6 +47,22 @@ def test_lu_identity_has_no_fill():
     assert nnz == 2 * m   # unit L diagonal + U diagonal
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_lu_permuted_triangular_has_no_fill(seed):
+    """The symbolic pass finds the triangular structure under any row and column
+    permutation: nnz(L) + nnz(U) = nnz(B) + m (the unit diagonal of L)."""
+    from lpcore.cpp import lu_solve
+    rng = np.random.default_rng(seed)
+    m = 200
+    T = sp.random(m, m, density=0.02, random_state=rng, format="csc")
+    T = sp.tril(T, k=-1) + sp.diags(rng.uniform(1, 2, m))
+    B = sp.csc_array(T.tocsr()[rng.permutation(m)][:, rng.permutation(m)])
+    rhs = rng.normal(size=m)
+    x, y, nnz = lu_solve(B, rhs)
+    assert nnz == B.nnz + m
+    assert np.allclose(B @ x, rhs) and np.allclose(B.T @ y, rhs)
+
+
 # ------------------------------------------------------------------ simplex
 
 @pytest.mark.parametrize("name,expected", [
@@ -165,8 +181,8 @@ def test_devex_on_planning_lp_matches_highs():
     scen = demand[None] * np.exp(rng.normal(0, 0.1, (4, *demand.shape)))
     lp = build_two_stage(data, scen)[0]
     ref = solve(lp, "highs").objective
-    dantzig = solve(lp, "cpp", pricing="dantzig")
-    devex = solve(lp, "cpp", pricing="devex")
+    dantzig = solve(lp, "cpp", pricing="dantzig", algorithm="primal")   # primal pricing rules
+    devex = solve(lp, "cpp", pricing="devex", algorithm="primal")
     assert dantzig.objective == pytest.approx(ref, rel=1e-9)
     assert devex.objective == pytest.approx(ref, rel=1e-9)
     assert devex.iterations < dantzig.iterations
@@ -218,3 +234,74 @@ def test_pivot_trace():
     assert trace.shape == (5, 8)
     assert np.array_equal(trace[:, 0], np.arange(5))   # iteration numbers
     assert np.all(trace[:, 5] > 0)                     # positive pivot elements
+
+
+# ------------------------------------------------------------------ dual simplex
+
+@pytest.mark.parametrize("name,expected", [
+    ("wyndor", 36.0), ("beale", -0.05), ("transport", 153.675),
+])
+def test_dual_textbook(name, expected):
+    res = solve(getattr(instances, name)(), "cpp", algorithm="dual")
+    assert res.status is Status.OPTIMAL
+    assert res.objective == pytest.approx(expected, rel=1e-9, abs=1e-9)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_dual_random_against_highs(seed):
+    rng = np.random.default_rng(3000 + seed)
+    n = int(rng.integers(5, 60))
+    lp = instances.random_lp(n, int(rng.integers(1, 40)), int(rng.integers(0, n // 2)),
+                             seed=seed, maximize=bool(seed % 2))
+    ref = solve(lp, "highs")
+    res = solve(lp, "cpp", algorithm="dual")
+    assert res.status is Status.OPTIMAL
+    assert res.objective == pytest.approx(ref.objective, rel=1e-8, abs=1e-8)
+    sf = lp.to_standard_form()
+    z, y, s = res.raw.x, res.raw.y, res.raw.s
+    assert np.abs(sf.A @ z - sf.b).max() <= 1e-7 * (1 + np.abs(sf.b).max())
+    assert z.min() >= -1e-9 and s.min() >= -1e-7
+    assert np.allclose(sf.c - sf.A.T @ y, s, atol=1e-8)
+
+
+def test_dual_does_the_work_when_costs_are_dual_feasible():
+    """Nonnegative costs make the slack basis dual feasible: no cost shifts are
+    needed and the dual simplex alone reaches the optimum (no primal pivots)."""
+    rng = np.random.default_rng(7)
+    m, n = 30, 50
+    A = rng.random((m, n))
+    lp = LinearProgram(c=rng.random(n), A_ub=-A, b_ub=-rng.random(m) * n / 4)   # covering: A x >= b
+    res = solve(lp, "cpp", algorithm="dual", scale=False)
+    st = res.raw.stats
+    assert res.status is Status.OPTIMAL
+    assert res.objective == pytest.approx(solve(lp, "highs").objective, rel=1e-8)
+    assert st["cost_shifts"] == 0 and not st["dual_fallback"]
+    assert st["dual_iterations"] > 0 and res.iterations - st["dual_iterations"] <= 2
+
+
+def test_dual_infeasible_and_unbounded():
+    assert solve(LinearProgram([1, 1], A_ub=[[1, 1], [-1, -1]], b_ub=[1, -3]), "cpp",
+                 algorithm="dual").status is Status.INFEASIBLE
+    assert solve(LinearProgram([-1, -1], A_ub=[[1, -1]], b_ub=[1]), "cpp",
+                 algorithm="dual").status is Status.UNBOUNDED
+
+
+def test_unknown_algorithm_rejected():
+    with pytest.raises(ValueError):
+        solve(instances.wyndor(), "cpp", algorithm="barrier")
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_dual_keeps_large_solutions_feasible(seed):
+    """With basic values ~1e5, the primal's relative round-off clip would zero
+    genuine dual-simplex infeasibilities of ~1e-2 and return a point off Ax = b."""
+    rng = np.random.default_rng(4000 + seed)
+    m, n = 40, 90
+    A = sp.random(m, n, density=0.15, random_state=rng, format="csc").toarray() + np.eye(m, n)
+    b = A @ (rng.random(n) * 1e5)
+    c = rng.random(n)
+    ref = solve(LinearProgram(c, A_eq=A, b_eq=b), "highs")
+    res = solve(LinearProgram(c, A_eq=A, b_eq=b), "cpp", algorithm="dual", scale=False)
+    assert res.status is Status.OPTIMAL
+    assert np.abs(A @ res.x - b).max() <= 1e-7 * (1 + np.abs(b).max())
+    assert res.objective == pytest.approx(ref.objective, rel=1e-8)

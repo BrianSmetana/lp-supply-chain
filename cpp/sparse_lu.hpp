@@ -5,9 +5,13 @@
 // For each column the sparse triangular solve L x = B(:, q_k) only touches the
 // nonzeros reachable in the graph of L, found by depth-first search, so the
 // work is proportional to the flops rather than to m. Rows are chosen by
-// partial pivoting. Columns are ordered by increasing nonzero count, which
-// puts the unit (slack/artificial) columns of a typical basis first, where
-// they cause no fill.
+// threshold partial pivoting. Before the numerical factorisation, a symbolic
+// pass peels off the triangular part of the basis (Suhl & Suhl, 1990):
+// column singletons, then row singletons, repeatedly, each with its pivot row
+// fixed in advance. These cause no fill. The remaining "bump" columns follow
+// in order of increasing nonzero count within the bump, and each picks, among
+// the rows whose entry is within a factor `kThreshold` of the column's largest,
+// the row with the fewest bump nonzeros (a static Markowitz-style tie-break).
 //
 // Updates: after a pivot that replaces basis position r by a column whose
 // FTRAN is d, B_new^-1 = E B_old^-1, where E is the identity with column r
@@ -18,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <vector>
 
@@ -41,11 +46,7 @@ public:
     template <class ColFn>
     bool factor(int m_, ColFn col, double rel_tol = 1e-11) {
         m = m_;
-        q.resize(m);
-        std::iota(q.begin(), q.end(), 0);
-        std::vector<int> count(m);
-        for (int k = 0; k < m; ++k) count[k] = col(k).nnz;
-        std::stable_sort(q.begin(), q.end(), [&](int a, int b) { return count[a] < count[b]; });
+        order_columns(col);
 
         pinv.assign(m, -1);
         Lp.assign(m + 1, 0);
@@ -79,6 +80,26 @@ public:
                     Ui.push_back(pinv[i]);
                     Ux.push_back(work_[i]);
                 }
+            }
+            if (ipiv >= 0) {
+                const int forced = prow_[k];
+                if (forced >= 0 && pinv[forced] < 0 && std::fabs(work_[forced]) >= kThreshold * best) {
+                    ipiv = forced;                     // triangular part: no fill
+                } else {                               // bump: sparsest acceptable row
+                    const double cut = kThreshold * best;
+                    int cnt = std::numeric_limits<int>::max();
+                    for (int p = top; p < m; ++p) {
+                        const int i = xi_[p];
+                        if (pinv[i] >= 0) continue;
+                        const double t = std::fabs(work_[i]);
+                        if (t < cut) continue;
+                        if (rcount_[i] < cnt || (rcount_[i] == cnt && t > std::fabs(work_[ipiv]))) {
+                            cnt = rcount_[i];
+                            ipiv = i;
+                        }
+                    }
+                }
+                best = std::fabs(work_[ipiv]);
             }
             if (ipiv < 0 || best <= rel_tol * colmax) {   // dependent column: record it and move on
                 deficient_.push_back(q[k]);
@@ -204,6 +225,101 @@ private:
     std::vector<int> deficient_, unpivoted_;
     int stamp_ = 0;
     std::vector<double> work_;
+    std::vector<int> prow_;     // fixed pivot row for factorisation step k (-1: choose numerically)
+    std::vector<int> rcount_;   // nonzeros per row within the bump (pivot tie-break)
+    static constexpr double kThreshold = 0.1;
+
+    // Symbolic preprocessing: fills q (column order) and prow_ (fixed pivot rows).
+    template <class ColFn>
+    void order_columns(ColFn col) {
+        // Pattern of B by columns and by rows.
+        std::vector<int> cp(m + 1, 0), rp(m + 1, 0);
+        for (int k = 0; k < m; ++k) {
+            const SparseCol a = col(k);
+            cp[k + 1] = cp[k] + a.nnz;
+            for (int p = 0; p < a.nnz; ++p) rp[a.idx[p] + 1]++;
+        }
+        for (int i = 0; i < m; ++i) rp[i + 1] += rp[i];
+        std::vector<int> ci(cp[m]), rj(rp[m]), next(rp.begin(), rp.end() - 1);
+        for (int k = 0; k < m; ++k) {
+            const SparseCol a = col(k);
+            for (int p = 0; p < a.nnz; ++p) {
+                ci[cp[k] + p] = a.idx[p];
+                rj[next[a.idx[p]]++] = k;
+            }
+        }
+        std::vector<int> ccount(m), rcnt(m);
+        for (int k = 0; k < m; ++k) ccount[k] = cp[k + 1] - cp[k];
+        std::vector<char> col_done(m, 0), row_done(m, 0);
+        std::vector<int> front, front_row, back, back_row;
+
+        // Column singletons: pivot on their only active row; removing that row
+        // shortens the other columns through it.
+        std::vector<int> stack;
+        for (int k = 0; k < m; ++k)
+            if (ccount[k] == 1) stack.push_back(k);
+        while (!stack.empty()) {
+            const int k = stack.back();
+            stack.pop_back();
+            if (col_done[k] || ccount[k] != 1) continue;
+            int row = -1;
+            for (int p = cp[k]; p < cp[k + 1]; ++p)
+                if (!row_done[ci[p]]) { row = ci[p]; break; }
+            if (row < 0) continue;
+            col_done[k] = 1; row_done[row] = 1;
+            front.push_back(k); front_row.push_back(row);
+            for (int p = rp[row]; p < rp[row + 1]; ++p) {
+                const int j = rj[p];
+                if (col_done[j]) continue;
+                if (--ccount[j] == 1) stack.push_back(j);
+            }
+        }
+        // Row singletons among what is left: pivot their only active column
+        // there; removing that column shortens the other rows it touches.
+        for (int i = 0; i < m; ++i) {
+            if (row_done[i]) continue;
+            rcnt[i] = 0;
+            for (int p = rp[i]; p < rp[i + 1]; ++p)
+                if (!col_done[rj[p]]) rcnt[i]++;
+            if (rcnt[i] == 1) stack.push_back(i);
+        }
+        while (!stack.empty()) {
+            const int i = stack.back();
+            stack.pop_back();
+            if (row_done[i] || rcnt[i] != 1) continue;
+            int k = -1;
+            for (int p = rp[i]; p < rp[i + 1]; ++p)
+                if (!col_done[rj[p]]) { k = rj[p]; break; }
+            if (k < 0) continue;
+            col_done[k] = 1; row_done[i] = 1;
+            back.push_back(k); back_row.push_back(i);
+            for (int p = cp[k]; p < cp[k + 1]; ++p) {
+                const int r = ci[p];
+                if (row_done[r]) continue;
+                if (--rcnt[r] == 1) stack.push_back(r);
+            }
+        }
+        // The bump: remaining columns, by their count of entries in remaining rows.
+        std::vector<int> bump;
+        rcount_.assign(m, 0);
+        for (int k = 0; k < m; ++k) {
+            if (col_done[k]) continue;
+            int c = 0;
+            for (int p = cp[k]; p < cp[k + 1]; ++p)
+                if (!row_done[ci[p]]) { c++; rcount_[ci[p]]++; }
+            ccount[k] = c;
+            bump.push_back(k);
+        }
+        std::stable_sort(bump.begin(), bump.end(), [&](int a, int b) { return ccount[a] < ccount[b]; });
+
+        q.clear(); prow_.clear();
+        q.insert(q.end(), front.begin(), front.end());
+        prow_.insert(prow_.end(), front_row.begin(), front_row.end());
+        q.insert(q.end(), back.begin(), back.end());
+        prow_.insert(prow_.end(), back_row.begin(), back_row.end());
+        q.insert(q.end(), bump.begin(), bump.end());
+        prow_.resize(m, -1);
+    }
 
     // Nodes reachable from the pattern of b in the graph of L (during
     // factorisation: L's row indices are original rows, pinv maps row -> L
