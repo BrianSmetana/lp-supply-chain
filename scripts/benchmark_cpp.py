@@ -1,4 +1,4 @@
-"""Phase 4 benchmark: sparse C++ simplex vs the dense Python simplex and HiGHS.
+"""Phase 4 benchmark: sparse C++ simplex (dual and primal) vs the dense Python simplex and HiGHS.
 
 Instances are built from the M5 network and the realised demand of the
 held-out 13 weeks:
@@ -70,9 +70,10 @@ def main() -> None:
         m, N = sf.A.shape
         nnz = sf.A.nnz if hasattr(sf.A, "nnz") else int(np.count_nonzero(sf.A))
         print(f"\n{name}: {lp.n_vars:,} variables; standard form {m:,} x {N:,}, {nnz:,} nonzeros")
-        methods = {"cpp-devex": ("cpp", {"pricing": "devex"}),
-                   "cpp-devex-colprice": ("cpp", {"pricing": "devex", "price": "column"}),
-                   "cpp-dantzig": ("cpp", {"pricing": "dantzig"}),
+        methods = {"cpp-dual": ("cpp", {"algorithm": "dual"}),
+                   "cpp-devex": ("cpp", {"algorithm": "primal", "pricing": "devex"}),
+                   "cpp-devex-colprice": ("cpp", {"algorithm": "primal", "pricing": "devex", "price": "column"}),
+                   "cpp-dantzig": ("cpp", {"algorithm": "primal", "pricing": "dantzig"}),
                    "highs-ds": ("highs-ds", {}), "highs-ipm": ("highs-ipm", {})}
         if m * N <= DENSE_LIMIT:
             methods["simplex"] = ("simplex", {})
@@ -91,7 +92,8 @@ def main() -> None:
                 st = res.raw.stats
                 row.update(cpp_factor=st["time_factor"], cpp_solve=st["time_solve"],
                            cpp_pricing=st["time_pricing"], cpp_core=st["time_total"],
-                           refactorizations=st["refactorizations"])
+                           refactorizations=st["refactorizations"], dual_iterations=st["dual_iterations"],
+                           cost_shifts=st["cost_shifts"], dual_fallback=st["dual_fallback"])
             rows.append(row)
             print(f"  {method:<10} {res.status.value:<9} {res.iterations:>7,} it  {wall:9.2f} s  "
                   f"obj {res.objective:,.2f}  ({row['rel_diff']:+.1e})")
@@ -105,9 +107,9 @@ def main() -> None:
 
     print("\niterations:\n" + df.pivot(index="instance", columns="method", values="iterations")
           .reindex(order).to_string())
-    cpp = df[df.method == "cpp-devex"].set_index("instance").reindex(order)
+    cpp = df[df.method == "cpp-dual"].set_index("instance").reindex(order)
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4.2))
-    for method, marker in [("simplex", "s"), ("cpp-dantzig", "o"), ("cpp-devex", "D"),
+    for method, marker in [("simplex", "s"), ("cpp-dantzig", "o"), ("cpp-devex", "D"), ("cpp-dual", "*"),
                            ("highs-ds", "^"), ("highs-ipm", "v")]:
         if method in piv:
             sub = df[df.method == method].set_index("instance").reindex(order).dropna(subset=["seconds"])
@@ -124,8 +126,9 @@ def main() -> None:
         bottom += parts[col].to_numpy() / cpp["cpp_core"].to_numpy() * 100
     a2.bar(cpp.index, other / cpp["cpp_core"] * 100, bottom=bottom, label="other (ratio test, updates)")
     a2.set_ylabel("% of C++ solve time")
-    a2.set_title("Where the C++ simplex (Devex) spends its time")
-    a2.legend(fontsize=8)
+    a2.set_title("Where the C++ dual simplex spends its time")
+    a2.set_ylim(0, 118)
+    a2.legend(fontsize=8, loc="upper center", ncol=4, frameon=False)
     fig.tight_layout()
     fig.savefig(out / "benchmark.png", dpi=130)
     print(f"\nwrote {out.resolve()}")

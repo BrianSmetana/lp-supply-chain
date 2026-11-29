@@ -27,7 +27,7 @@ folder.
 | | |
 |---|---|
 | **Solvers agree with HiGHS** | Objective, primal solution, duals and reduced costs match on random and textbook LPs. KKT conditions are checked directly, and shadow prices are verified as subgradients by re-solving. |
-| **Sparse C++ simplex** | Gilbert–Peierls LU, eta updates, Devex pricing and row-wise PRICE. **117–338× faster** than the Python reference. The gap to HiGHS at 90 k columns closed from **80× to 8.3×**. |
+| **Sparse C++ simplex** | Gilbert–Peierls LU with a fill-reducing ordering, eta updates, a dual simplex with dual steepest edge, and a primal simplex with Devex pricing and row-wise PRICE. **80–585× faster** than the Python reference. The gap to HiGHS at 90 k columns closed from **80× to 3.5×**. |
 | **Forecasting** | A global quantile gradient-boosting model reaches 6.7 % WAPE against 9.3 % and 13.0 % for the baselines. A −3 % bias was diagnosed as a growth-regime shift; three fixes were tested on separate validation origins and honestly rejected. |
 | **Stochastic plan** | Lowest *out-of-sample* expected cost ($9.998 M vs $10.034 M for the mean-demand plan), 95th-percentile cost down by $77 k, and fill rate 99.1 %. The value of the stochastic solution grows to 4.7 % of cost as lost sales get pricier. |
 | **Decomposition** | Multi-cut L-shaped method with level-bundle stabilisation: **41 iterations instead of 143**, matching the 90 k-variable extensive form to within 10⁻⁶. |
@@ -488,53 +488,58 @@ structures are rebuilt for sparsity, with no numerical libraries:
   released during the solve, and the solver reports timings for pricing,
   FTRAN/BTRAN and factorisation, with no time counted twice.
 
-**Benchmark** (`scripts/benchmark_cpp.py`), measured with the primal simplex
-before the dual simplex and the new LU ordering were added. The instances are the M5 plan LP
+**Benchmark** (`scripts/benchmark_cpp.py`). The instances are the M5 plan LP
 and two-stage extensive forms with S scenarios. Every solver reaches the same
-objective, to within 2 × 10⁻¹⁶ relative.
+objective, to within 4 × 10⁻¹⁶ relative.
 
-The "Devex, col" column is Devex with column-wise PRICE.
+"Devex" and "Dantzig" are the primal simplex with that pricing rule; "Devex,
+col" is Devex with column-wise PRICE.
 
-| instance | standard form | **C++ Devex** | Devex, col | C++ Dantzig | Python simplex | HiGHS dual simplex | HiGHS IPM |
-|---|---|---|---|---|---|---|---|
-| plan | 741 × 2,301 | 0.041 s | 0.042 s | 0.045 s · 823 it | 5.28 s · 823 it | 0.047 s | 0.043 s |
-| SP-1 | 741 × 2,418 | 0.013 s | 0.016 s | 0.015 s | 4.31 s | 0.024 s | 0.030 s |
-| SP-2 | 1,287 × 4,251 | 0.088 s | 0.11 s | 0.16 s | 34.5 s | 0.058 s | 0.070 s |
-| SP-5 | 2,925 × 9,750 | 0.79 s | 0.89 s | 3.6 s | – | 0.18 s | 0.21 s |
-| SP-10 | 5,655 × 18,915 | 3.5 s · 14.6 k it | 4.3 s | 26.9 s · 86.6 k it | – | 0.68 s · 14.6 k it | 0.66 s |
-| SP-25 | 13,845 × 46,410 | 20.1 s | 24.2 s | 167 s | – | 2.2 s | 2.7 s |
-| SP-50 | 27,495 × 92,235 | **64.5 s · 67 k it** | 80.3 s | 617 s · 432 k it | – | 7.8 s · 41 k it | 9.8 s |
+| instance | standard form | **C++ dual** | C++ Devex | Devex, col | C++ Dantzig | Python simplex | HiGHS dual simplex | HiGHS IPM |
+|---|---|---|---|---|---|---|---|---|
+| plan | 741 × 2,301 | 0.070 s · 1,028 it | 0.058 s | 0.064 s | 0.066 s · 823 it | 5.28 s · 823 it | 0.045 s · 1,049 it | 0.042 s |
+| SP-1 | 741 × 2,418 | 0.020 s | 0.013 s | 0.019 s | 0.018 s | 4.31 s | 0.025 s | 0.029 s |
+| SP-2 | 1,287 × 4,251 | 0.059 s | 0.096 s | 0.12 s | 0.20 s | 34.5 s | 0.056 s | 0.069 s |
+| SP-5 | 2,925 × 9,750 | 0.27 s | 0.78 s | 0.96 s | 3.5 s | – | 0.20 s | 0.25 s |
+| SP-10 | 5,655 × 18,915 | 1.16 s · 8.4 k it | 3.2 s · 14.0 k it | 4.1 s | 22.1 s · 71.9 k it | – | 0.69 s · 14.6 k it | 0.67 s |
+| SP-25 | 13,845 × 46,410 | 6.5 s | 17.4 s | 22.5 s | 159 s | – | 2.2 s | 2.6 s |
+| SP-50 | 27,495 × 92,235 | **27.0 s · 41.3 k it** | 61.9 s · 67.9 k it | 82.4 s | 606 s · 426 k it | – | 7.8 s · 41.1 k it | 10.0 s |
 
 The Python simplex is only run where its dense matrices fit in memory.
 
-* **Against the Python reference:** in Dantzig mode, with identical pivots,
-  117–287× faster. With Devex, up to 338× faster (SP-2). It also handles
-  problems the dense code cannot hold in memory.
-* **Devex against Dantzig:** 6.4× fewer iterations and 9.6× faster at 90 k
-  columns. On SP-10 it needs the same number of iterations as HiGHS (14.6 k).
-  On Klee-Minty it needs 5,121 pivots at n = 20, against Dantzig's
-  1,048,575.
-* **Row-wise against column-wise PRICE:** 16–20 % faster on the larger
+* **Against the Python reference:** 80–240× faster in Dantzig mode (with
+  identical pivots on the plan LP), and up to 585× faster with the dual
+  simplex (SP-2). It also handles problems the dense code cannot hold in
+  memory.
+* **Dual against primal Devex:** 2.3× faster and 1.6× fewer iterations at
+  90 k columns. On the smallest models (plan, SP-1) primal Devex is still a
+  few milliseconds quicker.
+* **Devex against Dantzig:** 6.3× fewer iterations and 9.8× faster at 90 k
+  columns. On Klee-Minty Devex needs 5,121 pivots at n = 20, against
+  Dantzig's 1,048,575.
+* **Row-wise against column-wise PRICE:** 19–25 % faster on the larger
   models, with identical pivots.
-* **Against HiGHS:** the gap at 90 k columns shrank from 80× (Dantzig) to
-  10× (Devex) to **8.3×** (Devex with row-wise PRICE). What remains is 1.6×
-  more iterations, from primal Devex against HiGHS's dual simplex with dual
-  steepest edge, and 5× more time per iteration (0.96 ms vs 0.19 ms). The
-  profile (`reports/benchmark/benchmark.png`) at SP-50:
+* **Against HiGHS:** the gap at 90 k columns shrank from 80× (primal
+  Dantzig) to 8.3× (primal Devex with row-wise PRICE) to **3.5×** (dual
+  simplex). The dual now needs the same number of iterations as HiGHS's dual
+  simplex (41.3 k vs 41.1 k), so what remains is time per iteration:
+  0.65 ms against 0.19 ms. The profile (`reports/benchmark/benchmark.png`)
+  of the dual at SP-50:
 
   | part | share |
   |---|---|
-  | pricing, including the pivot row | 40 % |
-  | FTRAN/BTRAN | 37 % |
-  | ratio test and updates | 18 % |
-  | factorisation | 5 % |
+  | FTRAN/BTRAN (three solves per pivot: ρ, the entering column, and τ for the DSE weights) | 59 % |
+  | CHUZR, ratio test and updates (each a loop over all m rows) | 30 % |
+  | factorisation | 6.5 % |
+  | pricing (the pivot row) | 4 % |
 
 **Next improvements, in order of expected payoff:**
 
-1. **Hypersparse FTRAN/BTRAN** that skip zero entries, now about as large a
-   cost as pricing.
-2. **Sparse ratio test and updates,** iterating over the nonzeros of the
-   FTRAN result instead of all m rows.
+1. **Hypersparse FTRAN/BTRAN** that skip zero entries; the dual spends 59 %
+   of its time there.
+2. **Sparse CHUZR, ratio test and updates,** iterating over the nonzeros of
+   the FTRAN results and keeping a list of infeasible rows, instead of
+   scanning all m rows.
 3. **Bounded variables in the dual simplex,** so upper bounds no longer
    become extra rows.
 
@@ -761,7 +766,7 @@ scripts/
   run_plan.py            end-to-end: data -> forecast -> plan -> tables and charts
   forecast_experiments.py  forecaster variants on validation / test origins
   run_stochastic.py      Phase 3: scenarios, stochastic plan, OOS evaluation, sensitivity
-  benchmark_cpp.py       Phase 4: C++ vs Python simplex vs HiGHS
+  benchmark_cpp.py       Phase 4: C++ dual/primal vs Python simplex vs HiGHS
   benchmark_netlib.py    Netlib LP benchmark (all three lpcore solvers vs HiGHS)
   export_demo.py         data for the interactive demo
 docs/
